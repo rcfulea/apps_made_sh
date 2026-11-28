@@ -19,7 +19,7 @@ const Garden = (() => {
 
         // Subscribe to state changes
         State.subscribe('bedsChange', renderAll);
-        State.subscribe('viewMonthChange', updateVisibility);
+        State.subscribe('viewMonthChange', renderAll);
 
         // Initial render
         renderAll();
@@ -51,6 +51,21 @@ const Garden = (() => {
     }
 
     /**
+     * The planting that starts soonest after the given month
+     */
+    function nextPlanting(plantings, month) {
+        let best = null;
+        let bestDistance = 13;
+        plantings.forEach(p => {
+            (p.activeMonths || []).forEach(m => {
+                const distance = (m - month + 12) % 12;
+                if (distance < bestDistance) { bestDistance = distance; best = p; }
+            });
+        });
+        return best;
+    }
+
+    /**
      * Render a single bed
      */
     function renderBed(bed) {
@@ -59,11 +74,12 @@ const Garden = (() => {
         const { zoneOf, zones } = State.computeZones(bed);
 
         const cellsHtml = bed.cells.map((cell, index) => {
-            const activePlanting = State.getActivePlanting(bed.id, index, viewMonth);
-            const plant = activePlanting ? Plants.getPlant(activePlanting.plantId) : null;
             const allPlantings = State.getAllPlantings(bed.id, index);
+            // Out of season this month: show the next planting faded
+            const activePlanting = State.getActivePlanting(bed.id, index, viewMonth) || nextPlanting(allPlantings, viewMonth);
+            const plant = activePlanting ? Plants.getPlant(activePlanting.plantId) : null;
             const hasMultiple = allPlantings.length > 1;
-            const isVisible = !!activePlanting;
+            const isVisible = !!State.getActivePlanting(bed.id, index, viewMonth);
 
             return `
         <div class="cell${zoneOf[index] >= 0 ? ' in-zone' : ''}"
@@ -76,6 +92,7 @@ const Garden = (() => {
                  alt="${escapeHtml(plant.label)}">
             ${sfgMode && plant.perSquare ? `<span class="cell-badge">${plant.perSquare}</span>` : ''}
             ${activePlanting.variety ? `<span class="cell-variety">${escapeHtml(activePlanting.variety)}</span>` : ''}
+            <span class="cell-label">${escapeHtml(plant.label)}</span>
           ` : ''}
           ${hasMultiple ? `<span class="cell-multi-badge" title="${allPlantings.length} plantings">${allPlantings.length}</span>` : ''}
         </div>
@@ -196,10 +213,14 @@ const Garden = (() => {
         // Place the plant for the current view month
         State.placeCell(bedId, cellIndex, plantId);
 
-        // Toast notification
+        // Toast notification, with the season it was given
         const plant = Plants.getPlant(plantId);
         if (plant) {
-            App.showToast(`Planted ${plant.label}`, 'success');
+            const months = State.getActivePlanting(bedId, cellIndex, State.getProperty('viewMonth'))
+                ? null : GardenLogic.inGroundMonths(plant);
+            const season = months ? ` (in the ground ${GardenLogic.monthRuns(months).map(r =>
+                `${GardenLogic.MONTH_NAMES[r.start]}–${GardenLogic.MONTH_NAMES[r.end]}`).join(', ')})` : '';
+            App.showToast(`Planted ${plant.label}${season}`, 'success');
         }
     }
 
@@ -220,45 +241,10 @@ const Garden = (() => {
         }
     }
 
-    /**
-     * Update visibility based on current month
-     */
-    function updateVisibility() {
-        const viewMonth = State.getProperty('viewMonth');
-        const cells = gardenArea.querySelectorAll('.cell[data-bed-id]');
-
-        cells.forEach(cellEl => {
-            const bedId = cellEl.dataset.bedId;
-            const cellIndex = parseInt(cellEl.dataset.cellIndex);
-            const activePlanting = State.getActivePlanting(bedId, cellIndex, viewMonth);
-            const plant = activePlanting ? Plants.getPlant(activePlanting.plantId) : null;
-
-            cellEl.dataset.visible = !!activePlanting;
-
-            // Update the cell content for the active planting
-            const existingImg = cellEl.querySelector('.cell-plant');
-            if (plant) {
-                if (existingImg) {
-                    existingImg.src = `icons/${plant.file || plant.id + '.svg'}`;
-                    existingImg.alt = plant.label;
-                } else {
-                    const img = document.createElement('img');
-                    img.className = 'cell-plant';
-                    img.src = `icons/${plant.file || plant.id + '.svg'}`;
-                    img.alt = plant.label;
-                    cellEl.prepend(img);
-                }
-            } else {
-                if (existingImg) existingImg.remove();
-            }
-        });
-    }
-
     // Public API
     return {
         init,
         renderAll,
         renderBed,
-        updateVisibility,
     };
 })();

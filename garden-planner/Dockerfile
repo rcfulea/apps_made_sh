@@ -8,7 +8,7 @@ WORKDIR /app
 COPY package.json .
 
 # Copy source files
-COPY server.js ./
+COPY server.js agent-api.js plant-defaults.json AGENT_API.md ./
 COPY data ./data
 COPY public ./public
 

@@ -78,6 +78,7 @@
             <div class="header-right">
                 <span id="user-display"></span>
                 <button id="btn-admin" class="btn btn-secondary hidden">Manage Users</button>
+                <button id="btn-settings" class="btn btn-secondary" title="Frost dates and agent API tokens">⚙️ Settings</button>
                 <button id="btn-password" class="btn btn-secondary">Change Password</button>
                 <button id="btn-logout" class="btn btn-secondary">Logout</button>
             </div>
@@ -113,6 +114,9 @@
                         <button id="btn-stats" class="btn btn-secondary">📊 Stats</button>
                         <button id="btn-rotation" class="btn btn-secondary">🔄 Rotation</button>
                         <button id="btn-journal" class="btn btn-secondary">📓 Journal</button>
+                        <button id="btn-tasks" class="btn btn-secondary" title="What to sow, plant and harvest each month">✅ Tasks</button>
+                        <button id="toggle-season" class="toggle-btn" title="Season timeline of every planting">📅 Season</button>
+                        <button id="btn-print" class="btn btn-secondary" title="Print the current view">🖨️ Print</button>
                         <button id="toggle-sfg" class="toggle-btn">📐 Sqr. Ft.</button>
                         <button id="toggle-borders" class="toggle-btn">🔲 Outline Mode</button>
                         <button id="toggle-border-erase" class="toggle-btn hidden" title="Erase outlines (or hold Shift while dragging)">🧽 Erase</button>
@@ -123,6 +127,7 @@
                     Hold <kbd>Shift</kbd> or use 🧽 Erase to wipe lines. Outlined beds are used by Summary, Stats, Rotation and companion hints.
                 </div>
                 <div id="garden-area" class="garden-area"></div>
+                <div id="season-view" class="season-view hidden"></div>
             </section>
 
             <!-- Right Sidebar: Plant Details -->
@@ -409,6 +414,64 @@
             </div>
         </div>
 
+        <!-- Monthly Tasks Modal -->
+        <div id="modal-tasks" class="modal modal-wide hidden">
+            <div class="modal-header">
+                <h3>✅ Garden Tasks</h3>
+                <button class="btn-close modal-close">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="tasks-month-nav">
+                    <button id="tasks-prev" class="btn btn-icon" title="Previous month">◀</button>
+                    <strong id="tasks-month-name"></strong>
+                    <button id="tasks-next" class="btn btn-icon" title="Next month">▶</button>
+                </div>
+                <div id="tasks-content"></div>
+            </div>
+            <div class="modal-footer">
+                <button id="btn-print-tasks" class="btn btn-secondary">🖨️ Print</button>
+                <button class="btn btn-secondary modal-close">Close</button>
+            </div>
+        </div>
+
+        <!-- Settings Modal -->
+        <div id="modal-settings" class="modal hidden">
+            <div class="modal-header">
+                <h3>⚙️ Settings</h3>
+                <button class="btn-close modal-close">×</button>
+            </div>
+            <div class="modal-body">
+                <h4>Frost dates</h4>
+                <p class="settings-help">Used for task reminders and frost warnings. Defaults are averages for northern England.</p>
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="setting-last-frost">Last spring frost</label>
+                        <input type="date" id="setting-last-frost">
+                    </div>
+                    <div class="form-group">
+                        <label for="setting-first-frost">First autumn frost</label>
+                        <input type="date" id="setting-first-frost">
+                    </div>
+                </div>
+                <button id="btn-save-settings" class="btn btn-primary">Save frost dates</button>
+
+                <h4 style="margin-top:20px;">Agent API tokens</h4>
+                <p class="settings-help">Let a local agent read and update your garden. See the <a href="/api/docs" target="_blank" rel="noopener">API documentation</a>.</p>
+                <div id="token-list"></div>
+                <div class="token-create">
+                    <input type="text" id="token-label" placeholder="Token name, e.g. Hermes" maxlength="60">
+                    <button id="btn-create-token" class="btn btn-secondary">Create token</button>
+                </div>
+                <div id="token-created" class="token-created hidden">
+                    <p>Copy this token now — it won't be shown again:</p>
+                    <input type="text" id="token-value" readonly>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-secondary modal-close">Close</button>
+            </div>
+        </div>
+
         <!-- Bed Notes Modal -->
         <div id="modal-notes" class="modal hidden">
             <div class="modal-header">
@@ -547,12 +610,14 @@
     </div>
 
     <!-- Scripts -->
+    <script src="/js/garden-logic.js"></script>
     <script src="/js/state.js"></script>
     <script src="/js/api.js"></script>
     <script src="/js/plants.js"></script>
     <script src="/js/borders.js"></script>
     <script src="/js/garden.js"></script>
     <script src="/js/timeline.js"></script>
+    <script src="/js/season.js"></script>
     <script src="/js/app.js"></script>
 </body>
 

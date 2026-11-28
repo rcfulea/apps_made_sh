@@ -14,8 +14,14 @@ const App = (() => {
     let editingBedId = null;
     let editingCellIndex = null;
 
-    // Unsaved-changes tracking
+    // Unsaved-changes tracking and autosave
     let hasUnsavedChanges = false;
+    let gardenRev = null;          // server revision of the working garden we last loaded/saved
+    let loadingGarden = false;     // suppress autosave while deserializing
+    let autosaveTimer = null;
+    let autosaveInFlight = false;
+    let autosaveBlocked = false;   // set after a conflict until the user decides
+    const AUTOSAVE_DELAY_MS = 1500;
 
     // Clipboard for copy/paste
     let clipboard = null;
@@ -51,6 +57,7 @@ const App = (() => {
         Timeline.init();
         Borders.init();
         Garden.init();
+        Season.init();
 
         // Setup event handlers
         setupAuthHandlers();
@@ -64,20 +71,100 @@ const App = (() => {
         setupStatsAndRotationHandlers();
         setupJournalHandlers();
         setupUnsavedChangesGuard();
+        setupTasksHandlers();
+        setupSettingsHandlers();
+        setupSeasonAndPrintHandlers();
     }
 
+    // ==========================================
+    // Unsaved changes & autosave
+    // ==========================================
+
+    function isNamedPlan() {
+        const name = State.getProperty('currentPlanName');
+        return !!name && name !== 'default';
+    }
+
+    /**
+     * The dot on Save means "differs from what Save would store": for a named
+     * plan, edits are autosaved as a working draft but only Save updates the plan.
+     */
     function setUnsaved(value) {
         hasUnsavedChanges = value;
         document.getElementById('btn-save')?.classList.toggle('unsaved', value);
     }
 
+    function withRev(data) {
+        return gardenRev === null ? data : { ...data, baseRev: gardenRev };
+    }
+
     function setupUnsavedChangesGuard() {
-        State.subscribe('bedsChange', () => setUnsaved(true));
+        State.subscribe('bedsChange', () => {
+            if (loadingGarden) return;
+            setUnsaved(true);
+            scheduleAutosave();
+        });
         window.addEventListener('beforeunload', (e) => {
-            if (!hasUnsavedChanges) return;
+            if (!autosaveTimer && !autosaveInFlight && !autosaveBlocked) return;
             e.preventDefault();
             e.returnValue = '';
         });
+    }
+
+    function scheduleAutosave() {
+        if (autosaveBlocked) return;
+        clearTimeout(autosaveTimer);
+        autosaveTimer = setTimeout(autosave, AUTOSAVE_DELAY_MS);
+    }
+
+    async function autosave() {
+        autosaveTimer = null;
+        if (autosaveInFlight) {
+            scheduleAutosave();
+            return;
+        }
+        autosaveInFlight = true;
+        try {
+            const named = isNamedPlan();
+            const { rev } = await API.saveGarden(withRev({ ...State.serialize(), unsavedChanges: named && hasUnsavedChanges }));
+            gardenRev = rev;
+            if (!named) setUnsaved(false);
+        } catch (error) {
+            if (error.status === 409) handleConflict(error.data?.rev);
+            else showToast('Autosave failed — use 💾 Save', 'error');
+        } finally {
+            autosaveInFlight = false;
+        }
+    }
+
+    /**
+     * The garden was changed elsewhere (agent API or another tab)
+     */
+    async function handleConflict(serverRev) {
+        autosaveBlocked = true;
+        clearTimeout(autosaveTimer);
+        autosaveTimer = null;
+        const reload = confirm(
+            'Your garden was changed somewhere else (for example by your agent or another tab).\n\n' +
+            'OK: load the latest version (your edits from the last few seconds are dropped)\n' +
+            'Cancel: keep your version and overwrite the other change');
+        autosaveBlocked = false;
+        if (reload) {
+            await loadGarden();
+            showToast('Loaded the latest garden', 'info');
+        } else {
+            gardenRev = serverRev ?? gardenRev;
+            autosave();
+        }
+    }
+
+    function applyLoadedGarden(data) {
+        loadingGarden = true;
+        try {
+            State.deserialize(data);
+        } finally {
+            loadingGarden = false;
+        }
     }
 
     // ==========================================
@@ -110,8 +197,9 @@ const App = (() => {
         if (userDisplay) userDisplay.textContent = user.username;
         if (adminBtn) adminBtn.classList.toggle('hidden', !user.isAdmin);
 
-        // Load garden data
+        // Load garden data and settings
         loadGarden();
+        loadSettings();
     }
 
     // ==========================================
@@ -713,9 +801,10 @@ const App = (() => {
             }
 
             try {
-                await API.savePlan(name, State.serialize());
-                setUnsaved(false);
                 State.set({ currentPlanName: name });
+                const { rev } = await API.savePlan(name, withRev(State.serialize()));
+                gardenRev = rev;
+                setUnsaved(false);
                 updatePlanDisplay();
                 closeModal();
                 showToast(`Saved as "${name}"`, 'success');
@@ -786,11 +875,13 @@ const App = (() => {
 
     async function saveGarden() {
         try {
-            await API.saveGarden(State.serialize());
+            const { rev } = await API.saveGarden(withRev({ ...State.serialize(), unsavedChanges: false }));
+            gardenRev = rev;
             setUnsaved(false);
             showToast('Garden saved!', 'success');
         } catch (error) {
-            showToast(error.message || 'Save failed', 'error');
+            if (error.status === 409) handleConflict(error.data?.rev);
+            else showToast(error.message || 'Save failed', 'error');
         }
     }
 
@@ -798,11 +889,13 @@ const App = (() => {
         const planName = State.getProperty('currentPlanName');
         if (planName && planName !== 'default') {
             try {
-                await API.savePlan(planName, State.serialize());
+                const { rev } = await API.savePlan(planName, withRev(State.serialize()));
+                gardenRev = rev;
                 setUnsaved(false);
                 showToast(`Saved "${planName}"`, 'success');
             } catch (error) {
-                showToast(error.message || 'Save failed', 'error');
+                if (error.status === 409) handleConflict(error.data?.rev);
+                else showToast(error.message || 'Save failed', 'error');
             }
         } else {
             await saveGarden();
@@ -812,8 +905,9 @@ const App = (() => {
     async function loadGarden() {
         try {
             const data = await API.loadGarden();
-            State.deserialize(data);
-            setUnsaved(false);
+            gardenRev = typeof data.rev === 'number' ? data.rev : null;
+            applyLoadedGarden(data);
+            setUnsaved(!!data.unsavedChanges);
             updatePlanDisplay();
         } catch (error) {
             console.warn('No saved garden found');
@@ -855,9 +949,11 @@ const App = (() => {
 
                     // Load plan
                     const data = await API.loadPlan(planName);
-                    State.deserialize(data);
+                    applyLoadedGarden({ ...data, currentPlanName: planName });
                     setUnsaved(false);
                     State.set({ currentPlanName: planName });
+                    // Make the loaded plan the working garden (so a reload keeps it)
+                    scheduleAutosave();
                     updatePlanDisplay();
                     closeModal();
                     showToast(`Loaded "${planName}"`, 'success');
@@ -1433,10 +1529,6 @@ const App = (() => {
         const plant = Plants.getPlant(activePlanting.plantId);
         if (!plant) return;
 
-        const companions = (plant.companions || []).map(c => c.toLowerCase());
-        const antagonists = (plant.antagonists || []).map(a => a.toLowerCase());
-        if (companions.length === 0 && antagonists.length === 0) return;
-
         const bed = State.getBed(bedId);
         if (!bed) return;
 
@@ -1456,16 +1548,9 @@ const App = (() => {
             const otherPlant = Plants.getPlant(otherPlanting.plantId);
             if (!otherPlant) return;
 
-            const otherName = otherPlant.label.toLowerCase();
-            const otherId = otherPlant.id.toLowerCase();
-
-            // Fuzzy match: check if companion name is contained in plant id/label or vice versa
-            const matchesCompanion = companions.some(c => 
-                otherName.includes(c) || otherId.includes(c) || c.includes(otherId) || c.includes(otherName)
-            );
-            const matchesAntagonist = antagonists.some(a => 
-                otherName.includes(a) || otherId.includes(a) || a.includes(otherId) || a.includes(otherName)
-            );
+            const relation = GardenLogic.relationship(plant, otherPlant);
+            const matchesCompanion = relation === 'companion';
+            const matchesAntagonist = relation === 'antagonist';
 
             if (matchesCompanion) {
                 otherCell.classList.add('cell-companion');
@@ -1480,6 +1565,175 @@ const App = (() => {
         document.querySelectorAll('.cell-companion, .cell-antagonist').forEach(el => {
             el.classList.remove('cell-companion', 'cell-antagonist');
         });
+    }
+
+    // ==========================================
+    // Settings: frost dates & agent API tokens
+    // ==========================================
+
+    const SETTINGS_YEAR = 2001; // any non-leap year: date inputs need one, only MM-DD is stored
+
+    async function loadSettings() {
+        try {
+            State.set({ settings: await API.getSettings() });
+        } catch {
+            State.set({ settings: GardenLogic.normalizeSettings() });
+        }
+    }
+
+    function setupSettingsHandlers() {
+        document.getElementById('btn-settings')?.addEventListener('click', openSettings);
+
+        document.getElementById('btn-save-settings')?.addEventListener('click', async () => {
+            const md = (id) => (document.getElementById(id).value || '').slice(5); // YYYY-MM-DD → MM-DD
+            try {
+                const settings = await API.saveSettings({ lastFrost: md('setting-last-frost'), firstFrost: md('setting-first-frost') });
+                State.set({ settings });
+                showToast('Frost dates saved', 'success');
+            } catch (error) {
+                showToast(error.message || 'Could not save settings', 'error');
+            }
+        });
+
+        document.getElementById('btn-create-token')?.addEventListener('click', async () => {
+            const labelEl = document.getElementById('token-label');
+            try {
+                const { token } = await API.createToken(labelEl.value.trim() || 'Agent');
+                labelEl.value = '';
+                document.getElementById('token-value').value = token;
+                document.getElementById('token-created').classList.remove('hidden');
+                document.getElementById('token-value').select();
+                renderTokens();
+            } catch (error) {
+                showToast(error.message || 'Could not create token', 'error');
+            }
+        });
+    }
+
+    function openSettings() {
+        const settings = GardenLogic.normalizeSettings(State.getProperty('settings'));
+        document.getElementById('setting-last-frost').value = `${SETTINGS_YEAR}-${settings.lastFrost}`;
+        document.getElementById('setting-first-frost').value = `${SETTINGS_YEAR}-${settings.firstFrost}`;
+        document.getElementById('token-created').classList.add('hidden');
+        document.getElementById('token-value').value = '';
+        openModal('modal-settings');
+        renderTokens();
+    }
+
+    async function renderTokens() {
+        const listEl = document.getElementById('token-list');
+        if (!listEl) return;
+        try {
+            const { tokens } = await API.getTokens();
+            const fmt = (iso) => iso ? new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) : 'never';
+            listEl.innerHTML = tokens.length === 0
+                ? '<p class="settings-help">No tokens yet.</p>'
+                : tokens.map(t => `
+                    <div class="token-row">
+                        <strong>${escapeHtml(t.label)}</strong>
+                        <span class="token-meta">created ${fmt(t.createdAt)} · last used ${fmt(t.lastUsed)}</span>
+                        <button class="btn btn-danger" data-token-id="${escapeHtml(t.id)}">Revoke</button>
+                    </div>`).join('');
+            listEl.querySelectorAll('[data-token-id]').forEach(btn => {
+                btn.addEventListener('click', async () => {
+                    if (!confirm('Revoke this token? Agents using it will stop working.')) return;
+                    await API.deleteToken(btn.dataset.tokenId);
+                    renderTokens();
+                });
+            });
+        } catch (error) {
+            listEl.innerHTML = `<p class="settings-help">Could not load tokens: ${escapeHtml(error.message)}</p>`;
+        }
+    }
+
+    // ==========================================
+    // Monthly tasks
+    // ==========================================
+
+    let tasksMonth = new Date().getMonth();
+
+    function setupTasksHandlers() {
+        document.getElementById('btn-tasks')?.addEventListener('click', () => {
+            tasksMonth = new Date().getMonth();
+            renderTasks();
+            openModal('modal-tasks');
+        });
+        document.getElementById('tasks-prev')?.addEventListener('click', () => {
+            tasksMonth = (tasksMonth + 11) % 12;
+            renderTasks();
+        });
+        document.getElementById('tasks-next')?.addEventListener('click', () => {
+            tasksMonth = (tasksMonth + 1) % 12;
+            renderTasks();
+        });
+        document.getElementById('btn-print-tasks')?.addEventListener('click', () => printView(true));
+    }
+
+    function renderTasks() {
+        const content = document.getElementById('tasks-content');
+        if (!content) return;
+
+        const result = GardenLogic.buildTasks({
+            beds: State.getProperty('beds') || [],
+            plants: State.getProperty('plants') || [],
+            month: tasksMonth,
+            settings: State.getProperty('settings'),
+        });
+        const monthLong = new Date(2001, tasksMonth, 1).toLocaleDateString('en-GB', { month: 'long' });
+        document.getElementById('tasks-month-name').textContent = monthLong;
+
+        let html = result.notes.map(n => `<div class="task-notes">❄️ ${escapeHtml(n)}</div>`).join('');
+
+        if (result.tasks.length === 0) {
+            html += '<div class="summary-empty">Nothing scheduled for this month from your plan.</div>';
+        }
+
+        const byType = {};
+        result.tasks.forEach(t => { (byType[t.type] = byType[t.type] || []).push(t); });
+        Object.values(byType).forEach(list => {
+            html += `<div class="task-group"><h4>${list[0].icon} ${escapeHtml(list[0].title)}</h4>`;
+            html += list.map(t => `
+                <div class="task-item">
+                    <strong>${escapeHtml(t.label)}${t.variety ? ` (${escapeHtml(t.variety)})` : ''}</strong>
+                    ${t.text ? `<span>— ${escapeHtml(t.text)}</span>` : ''}
+                    <span class="task-where">${escapeHtml(t.location)} · ${t.cells} cell${t.cells === 1 ? '' : 's'}</span>
+                    ${t.warning ? `<span class="task-warning">⚠️ ${escapeHtml(t.warning)}</span>` : ''}
+                </div>`).join('');
+            html += '</div>';
+        });
+
+        if (result.couldSow.length > 0) {
+            html += `<details class="task-couldsow"><summary>Also sowable in ${monthLong} (not in your plan): ${result.couldSow.length}</summary>
+                <p>${result.couldSow.map(p => `${escapeHtml(p.label)} <small>(${[p.indoor && 'indoors', p.outdoor && 'outdoors'].filter(Boolean).join(', ')})</small>`).join(' · ')}</p>
+            </details>`;
+        }
+
+        content.innerHTML = html;
+    }
+
+    // ==========================================
+    // Season view & printing
+    // ==========================================
+
+    function setupSeasonAndPrintHandlers() {
+        const seasonBtn = document.getElementById('toggle-season');
+        seasonBtn?.addEventListener('click', () => {
+            const on = seasonBtn.classList.toggle('active');
+            // Outline mode only makes sense on the grid
+            if (on && State.getProperty('mode') === 'border') document.getElementById('toggle-borders')?.click();
+            document.getElementById('toggle-borders').disabled = on;
+            Season.setActive(on);
+        });
+        document.getElementById('btn-print')?.addEventListener('click', () => printView(false));
+    }
+
+    /**
+     * Print the visible view; with modalOnly, just the open modal (e.g. tasks)
+     */
+    function printView(modalOnly) {
+        document.body.classList.toggle('print-modal', !!modalOnly);
+        window.print();
+        document.body.classList.remove('print-modal');
     }
 
     // ==========================================

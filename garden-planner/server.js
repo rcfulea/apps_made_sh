@@ -7,6 +7,8 @@ const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const GardenLogic = require('./public/js/garden-logic.js');
+const AgentAPI = require('./agent-api.js');
 
 // Configuration
 const PORT = process.env.PORT || 3000;
@@ -19,6 +21,12 @@ const GARDENS_FILE = path.join(DATA_DIR, 'gardens.json');
 const PLANTS_FILE = path.join(DATA_DIR, 'plants.json');
 const JOURNAL_FILE = path.join(DATA_DIR, 'journal.json');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
+const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const PLANT_DEFAULTS_FILE = path.join(__dirname, 'plant-defaults.json');
+
+const BACKUP_KEEP_DAYS = parseInt(process.env.BACKUP_KEEP_DAYS) || 14;
+const MAX_BODY_BYTES = 20 * 1024 * 1024; // photos are sent base64 in JSON
+const ALLOW_REGISTRATION = process.env.ALLOW_REGISTRATION !== 'false';
 
 const SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
 
@@ -54,6 +62,55 @@ function saveUsers() {
     saveJSON(USERS_FILE, { users });
 }
 
+/**
+ * Merge built-in plant data (calendars, label fixes) into plants.json.
+ * Only fills gaps, so changes made in the app win.
+ */
+function applyPlantDefaults() {
+    const defaults = loadJSON(PLANT_DEFAULTS_FILE, { plants: {} }).plants || {};
+    let changed = false;
+    (plants.plants || []).forEach(plant => {
+        const d = defaults[plant.id];
+        if (!d) return;
+        if (d.calendar && !plant.calendar) {
+            plant.calendar = d.calendar;
+            changed = true;
+        }
+        if (d.fixLabel && plant.label === d.fixLabel[0]) {
+            plant.label = d.fixLabel[1];
+            changed = true;
+        }
+    });
+    if (changed) saveJSON(PLANTS_FILE, plants);
+}
+applyPlantDefaults();
+
+// ==========================================
+// Daily backups: data/backups/YYYY-MM-DD/*.json, oldest pruned
+// ==========================================
+
+function runDailyBackup() {
+    try {
+        const day = new Date().toISOString().slice(0, 10);
+        const dir = path.join(BACKUP_DIR, day);
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+            [USERS_FILE, GARDENS_FILE, PLANTS_FILE, JOURNAL_FILE].forEach(file => {
+                if (fs.existsSync(file)) fs.copyFileSync(file, path.join(dir, path.basename(file)));
+            });
+            console.log(`Backup written to ${dir}`);
+        }
+        const days = fs.readdirSync(BACKUP_DIR).filter(n => /^\d{4}-\d{2}-\d{2}$/.test(n)).sort();
+        days.slice(0, Math.max(0, days.length - BACKUP_KEEP_DAYS)).forEach(old => {
+            fs.rmSync(path.join(BACKUP_DIR, old), { recursive: true, force: true });
+        });
+    } catch (error) {
+        console.error('Backup failed:', error);
+    }
+}
+runDailyBackup();
+setInterval(runDailyBackup, 60 * 60 * 1000).unref();
+
 function saveGardens() {
     saveJSON(GARDENS_FILE, gardens);
 }
@@ -86,7 +143,31 @@ function parseCookies(cookieHeader) {
     return cookies;
 }
 
+function hashToken(token) {
+    return crypto.createHash('sha256').update(token).digest('hex');
+}
+
+/**
+ * Auth for a request: browser session cookie, or "Authorization: Bearer <token>"
+ * with a per-user API token (marked viaToken so account management stays cookie-only).
+ */
 function getSession(req) {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+        const hash = hashToken(authHeader.slice(7).trim());
+        for (const user of users) {
+            const token = (user.apiTokens || []).find(t => t.hash === hash);
+            if (token) {
+                token.lastUsed = new Date().toISOString();
+                return { username: user.username, isAdmin: user.isAdmin, viaToken: true };
+            }
+        }
+        return null;
+    }
+    return getCookieSession(req);
+}
+
+function getCookieSession(req) {
     const cookies = parseCookies(req.headers.cookie);
     const sid = cookies.sid;
     if (!sid || !sessions[sid]) return null;
@@ -122,15 +203,49 @@ function destroySession(req, res) {
 // Password Hashing
 // ==========================================
 
+// OWASP recommendation for PBKDF2-HMAC-SHA512. Older accounts used 1000 and
+// are re-hashed on their next successful login.
+const PBKDF2_ITERATIONS = 210000;
+const LEGACY_PBKDF2_ITERATIONS = 1000;
+
 function hashPassword(password, salt = null) {
     salt = salt || crypto.randomBytes(16).toString('hex');
-    const hash = crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
-    return { salt, hash };
+    const hash = crypto.pbkdf2Sync(String(password), salt, PBKDF2_ITERATIONS, 64, 'sha512').toString('hex');
+    return { salt, hash, iterations: PBKDF2_ITERATIONS };
 }
 
-function verifyPassword(password, salt, hash) {
-    const result = crypto.pbkdf2Sync(password, salt, 1000, 64, 'sha512').toString('hex');
-    return result === hash;
+function verifyPassword(password, salt, hash, iterations = LEGACY_PBKDF2_ITERATIONS) {
+    if (typeof password !== 'string' || !salt || !hash) return false;
+    const result = crypto.pbkdf2Sync(password, salt, iterations, 64, 'sha512');
+    const expected = Buffer.from(hash, 'hex');
+    return expected.length === result.length && crypto.timingSafeEqual(result, expected);
+}
+
+function setPassword(user, password) {
+    const { salt, hash, iterations } = hashPassword(password);
+    user.salt = salt;
+    user.hashedPassword = hash;
+    user.iterations = iterations;
+}
+
+// Simple login throttle: 10 failed attempts per IP per 15 minutes
+const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 10;
+const loginFailures = new Map();
+
+function loginBlocked(ip) {
+    const entry = loginFailures.get(ip);
+    if (!entry || entry.resetAt < Date.now()) return false;
+    return entry.count >= LOGIN_MAX_FAILURES;
+}
+
+function recordLoginFailure(ip) {
+    const entry = loginFailures.get(ip);
+    if (!entry || entry.resetAt < Date.now()) {
+        loginFailures.set(ip, { count: 1, resetAt: Date.now() + LOGIN_WINDOW_MS });
+    } else {
+        entry.count++;
+    }
 }
 
 // ==========================================
@@ -145,6 +260,10 @@ const MIME_TYPES = {
     '.svg': 'image/svg+xml',
     '.png': 'image/png',
     '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.webp': 'image/webp',
+    '.gif': 'image/gif',
+    '.md': 'text/markdown; charset=utf-8',
     '.ico': 'image/x-icon',
 };
 
@@ -160,19 +279,30 @@ function serveStatic(req, res) {
         urlPath = '/index.html';
     }
 
-    // Serve from public directory
-    let filePath = path.join(PUBLIC_DIR, urlPath);
-
-    // Also serve plants.json from data directory
-    if (urlPath === '/data/plants.json') {
-        filePath = PLANTS_FILE;
+    try {
+        urlPath = decodeURIComponent(urlPath);
+    } catch {
+        res.statusCode = 400;
+        res.end('Bad Request');
+        return;
     }
 
-    // Security: prevent directory traversal
-    if (!filePath.startsWith(PUBLIC_DIR) && !filePath.startsWith(DATA_DIR)) {
+    // Serve from public directory
+    let filePath = path.resolve(PUBLIC_DIR, '.' + urlPath);
+
+    // Security: only files inside public/ (data/ holds users and sessions)
+    if (urlPath === '/data/plants.json') {
+        filePath = PLANTS_FILE;
+    } else if (!filePath.startsWith(PUBLIC_DIR + path.sep)) {
         res.statusCode = 403;
         res.end('Forbidden');
         return;
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    // Uploaded SVGs/photos must never run script, even if opened directly
+    if (urlPath.startsWith('/icons/') || urlPath.startsWith('/uploads/')) {
+        res.setHeader('Content-Security-Policy', "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox");
     }
 
     fs.readFile(filePath, (err, data) => {
@@ -205,6 +335,26 @@ function serveStatic(req, res) {
 }
 
 // ==========================================
+// Journal helpers
+// ==========================================
+
+const SAFE_PHOTO_PATH = /^\/uploads\/journal\/[A-Za-z0-9._-]+$/;
+const JOURNAL_CATEGORIES = ['general', 'observation', 'planting', 'harvest', 'pest', 'weather', 'task', 'amendment'];
+
+function newJournalEntry({ title, content, category, date, value, valueUnit, photo }) {
+    return {
+        id: Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : new Date().toISOString().split('T')[0],
+        title: String(title || ''),
+        content: String(content),
+        category: JOURNAL_CATEGORIES.includes(category) ? category : 'general',
+        value: value != null && value !== '' && !isNaN(parseFloat(value)) ? parseFloat(value) : null,
+        valueUnit: String(valueUnit || ''),
+        photo: photo && SAFE_PHOTO_PATH.test(photo) ? photo : null,
+    };
+}
+
+// ==========================================
 // API Handlers
 // ==========================================
 
@@ -219,7 +369,16 @@ function handleAPI(req, res) {
     // Parse JSON body helper
     const parseBody = () => new Promise((resolve, reject) => {
         let body = '';
-        req.on('data', chunk => body += chunk);
+        let size = 0;
+        req.on('data', chunk => {
+            size += chunk.length;
+            if (size > MAX_BODY_BYTES) {
+                reject(Object.assign(new Error('Request too large'), { status: 413 }));
+                req.destroy();
+                return;
+            }
+            body += chunk;
+        });
         req.on('end', () => {
             try {
                 resolve(body ? JSON.parse(body) : {});
@@ -262,19 +421,29 @@ function handleAPI(req, res) {
                     return sendError('Username and password required');
                 }
 
-                const { salt, hash } = hashPassword(password);
-                users.push({ username, salt, hashedPassword: hash, isAdmin: true });
+                const admin = { username: String(username), isAdmin: true };
+                setPassword(admin, password);
+                users.push(admin);
                 saveUsers();
 
                 return sendJSON({ success: true }, 201);
             }
 
             if (pathname === '/api/login' && method === 'POST') {
+                const ip = req.socket.remoteAddress;
+                if (loginBlocked(ip)) return sendError('Too many failed logins, try again in 15 minutes', 429);
+
                 const { username, password } = await parseBody();
 
                 const user = users.find(u => u.username === username);
-                if (!user || !verifyPassword(password, user.salt, user.hashedPassword)) {
+                if (!user || !verifyPassword(password, user.salt, user.hashedPassword, user.iterations)) {
+                    recordLoginFailure(ip);
                     return sendError('Invalid credentials', 401);
+                }
+
+                if ((user.iterations || LEGACY_PBKDF2_ITERATIONS) < PBKDF2_ITERATIONS) {
+                    setPassword(user, password);
+                    saveUsers();
                 }
 
                 createSession(res, username, user.isAdmin);
@@ -282,6 +451,8 @@ function handleAPI(req, res) {
             }
 
             if (pathname === '/api/register' && method === 'POST') {
+                if (!ALLOW_REGISTRATION) return sendError('Registration is disabled', 403);
+
                 const { username, password } = await parseBody();
 
                 if (!username || !password) {
@@ -292,8 +463,9 @@ function handleAPI(req, res) {
                     return sendError('Username already exists');
                 }
 
-                const { salt, hash } = hashPassword(password);
-                users.push({ username, salt, hashedPassword: hash, isAdmin: false });
+                const newUser = { username: String(username), isAdmin: false };
+                setPassword(newUser, password);
+                users.push(newUser);
                 saveUsers();
 
                 createSession(res, username, false);
@@ -314,19 +486,18 @@ function handleAPI(req, res) {
             }
 
             if (pathname === '/api/change-password' && method === 'POST') {
-                const session = getSession(req);
+                const session = getCookieSession(req);
                 if (!session) return sendError('Not authenticated', 401);
 
                 const { currentPassword, newPassword } = await parseBody();
                 const user = users.find(u => u.username === session.username);
 
-                if (!user || !verifyPassword(currentPassword, user.salt, user.hashedPassword)) {
+                if (!user || !verifyPassword(currentPassword, user.salt, user.hashedPassword, user.iterations)) {
                     return sendError('Current password incorrect', 400);
                 }
+                if (!newPassword) return sendError('New password required', 400);
 
-                const { salt, hash } = hashPassword(newPassword);
-                user.salt = salt;
-                user.hashedPassword = hash;
+                setPassword(user, newPassword);
                 saveUsers();
 
                 return sendJSON({ success: true });
@@ -344,27 +515,106 @@ function handleAPI(req, res) {
             // Garden Routes (require auth)
             // ==========================================
 
-            const session = getSession(req);
-            if (!session && (pathname.startsWith('/api/garden') || pathname === '/api/plans' || pathname.startsWith('/api/plans/'))) {
-                return sendError('Not authenticated', 401);
+            if (pathname === '/api/docs' && method === 'GET') {
+                res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+                res.statusCode = 200;
+                return res.end(fs.readFileSync(path.join(__dirname, 'AGENT_API.md'), 'utf8'));
             }
 
+            // Everything below needs a logged-in user (cookie or API token)
+            const session = getSession(req);
+            if (!session) return sendError('Not authenticated', 401);
+
+            const userGarden = () => {
+                if (!gardens[session.username]) gardens[session.username] = { current: null, plans: {} };
+                const g = gardens[session.username];
+                if (!g.plans) g.plans = {};
+                if (typeof g.rev !== 'number') g.rev = 0;
+                return g;
+            };
+
+            // Optimistic concurrency: the browser sends the rev it loaded; a
+            // different rev means the agent API (or another tab) changed it since
+            const isGardenData = (data) => data && typeof data === 'object' && !Array.isArray(data) && Array.isArray(data.beds);
+
+            const conflict = (data) => {
+                const g = userGarden();
+                return typeof data.baseRev === 'number' && data.baseRev !== g.rev;
+            };
+            const storeCurrent = (data) => {
+                const g = userGarden();
+                delete data.baseRev;
+                g.current = data;
+                g.rev++;
+                return g.rev;
+            };
+
             if (pathname === '/api/garden' && method === 'GET') {
-                const data = gardens[session.username]?.current || { beds: [] };
-                return sendJSON(data);
+                const g = userGarden();
+                return sendJSON({ ...(g.current || { beds: [] }), rev: g.rev });
             }
 
             if (pathname === '/api/garden' && method === 'POST') {
                 const data = await parseBody();
-
-                if (!gardens[session.username]) {
-                    gardens[session.username] = { current: null, plans: {} };
-                }
-
-                gardens[session.username].current = data;
+                if (!isGardenData(data)) return sendError('Garden data must be an object with a beds array');
+                if (conflict(data)) return sendJSON({ error: 'Garden was changed elsewhere', rev: userGarden().rev }, 409);
+                const rev = storeCurrent(data);
                 saveGardens();
+                return sendJSON({ success: true, rev });
+            }
 
-                return sendJSON({ success: true });
+            if (pathname === '/api/settings' && method === 'GET') {
+                return sendJSON(GardenLogic.normalizeSettings(userGarden().settings));
+            }
+
+            if (pathname === '/api/settings' && method === 'POST') {
+                const body = await parseBody();
+                const merged = { ...GardenLogic.normalizeSettings(userGarden().settings), ...body };
+                if (!GardenLogic.parseMonthDay(merged.lastFrost) || !GardenLogic.parseMonthDay(merged.firstFrost)) {
+                    return sendError('Frost dates must be MM-DD, e.g. 05-15');
+                }
+                userGarden().settings = GardenLogic.normalizeSettings(merged);
+                saveGardens();
+                return sendJSON(userGarden().settings);
+            }
+
+            // API tokens for agents (managed from the browser only)
+            if (pathname === '/api/tokens' || pathname.startsWith('/api/tokens/')) {
+                if (session.viaToken) return sendError('Use the web app to manage tokens', 403);
+                const user = users.find(u => u.username === session.username);
+                if (!user) return sendError('Not authenticated', 401);
+                user.apiTokens = user.apiTokens || [];
+
+                if (pathname === '/api/tokens' && method === 'GET') {
+                    return sendJSON({ tokens: user.apiTokens.map(({ id, label, createdAt, lastUsed }) => ({ id, label, createdAt, lastUsed })) });
+                }
+                if (pathname === '/api/tokens' && method === 'POST') {
+                    const { label } = await parseBody();
+                    const token = 'gp_' + crypto.randomBytes(24).toString('hex');
+                    const entry = { id: crypto.randomBytes(6).toString('hex'), label: String(label || 'Agent').slice(0, 60), hash: hashToken(token), createdAt: new Date().toISOString(), lastUsed: null };
+                    user.apiTokens.push(entry);
+                    saveUsers();
+                    return sendJSON({ id: entry.id, label: entry.label, token }, 201);
+                }
+                if (pathname.startsWith('/api/tokens/') && method === 'DELETE') {
+                    const id = decodeURIComponent(pathname.split('/api/tokens/')[1]);
+                    user.apiTokens = user.apiTokens.filter(t => t.id !== id);
+                    saveUsers();
+                    return sendJSON({ success: true });
+                }
+            }
+
+            // Agent-friendly API (/api/v1/...), documented in AGENT_API.md
+            if (pathname.startsWith('/api/v1/')) {
+                const handled = await AgentAPI.handle({
+                    pathname, method, url, session, parseBody, sendJSON, sendError,
+                    userGarden, saveGardens, plants: () => plants.plants || [],
+                    loadJournal: () => loadJSON(JOURNAL_FILE, {}),
+                    saveJournal: (data) => saveJSON(JOURNAL_FILE, data),
+                    newJournalEntry,
+                });
+                if (handled) return;
+                return sendError('Not Found', 404);
             }
 
             if (pathname === '/api/plans' && method === 'GET') {
@@ -376,16 +626,14 @@ function handleAPI(req, res) {
             if (pathname.startsWith('/api/plans/') && method === 'POST') {
                 const planName = decodeURIComponent(pathname.split('/api/plans/')[1]);
                 const data = await parseBody();
+                if (!isGardenData(data)) return sendError('Garden data must be an object with a beds array');
+                if (conflict(data)) return sendJSON({ error: 'Garden was changed elsewhere', rev: userGarden().rev }, 409);
 
-                if (!gardens[session.username]) {
-                    gardens[session.username] = { current: null, plans: {} };
-                }
-
-                gardens[session.username].plans[planName] = data;
-                gardens[session.username].current = data;
+                const rev = storeCurrent(data);
+                userGarden().plans[planName] = data;
                 saveGardens();
 
-                return sendJSON({ success: true });
+                return sendJSON({ success: true, rev });
             }
 
             if (pathname.startsWith('/api/plans/') && method === 'GET') {
@@ -531,6 +779,7 @@ function handleAPI(req, res) {
                         : plants.plants[plantIndex].perSquare,
                     companions: plantData.companions ?? plants.plants[plantIndex].companions,
                     antagonists: plantData.antagonists ?? plants.plants[plantIndex].antagonists,
+                    calendar: plantData.calendar ?? plants.plants[plantIndex].calendar,
                 };
 
                 saveJSON(PLANTS_FILE, plants);
@@ -559,7 +808,7 @@ function handleAPI(req, res) {
             // ==========================================
 
             if (pathname === '/api/admin/users' && method === 'GET') {
-                if (!session?.isAdmin) return sendError('Admin required', 403);
+                if (!session?.isAdmin || session.viaToken) return sendError('Admin required', 403);
 
                 const userList = users.map(u => ({
                     username: u.username,
@@ -570,7 +819,7 @@ function handleAPI(req, res) {
             }
 
             if (pathname.startsWith('/api/admin/users/') && method === 'DELETE') {
-                if (!session?.isAdmin) return sendError('Admin required', 403);
+                if (!session?.isAdmin || session.viaToken) return sendError('Admin required', 403);
 
                 const username = decodeURIComponent(pathname.split('/api/admin/users/')[1].split('/')[0]);
 
@@ -580,6 +829,11 @@ function handleAPI(req, res) {
 
                 users = users.filter(u => u.username !== username);
                 saveUsers();
+
+                Object.keys(sessions).forEach(sid => {
+                    if (sessions[sid].username === username) delete sessions[sid];
+                });
+                saveJSON(SESSIONS_FILE, sessions);
 
                 return sendJSON({ success: true });
             }
@@ -595,22 +849,14 @@ function handleAPI(req, res) {
             }
 
             if (pathname === '/api/journal' && method === 'POST') {
-                const { title, content, category, date, value, valueUnit, photo } = await parseBody();
-                if (!content) return sendError('Content is required', 400);
+                const body = await parseBody();
+                if (!body.content) return sendError('Content is required', 400);
+                if (body.photo && !SAFE_PHOTO_PATH.test(body.photo)) return sendError('Invalid photo path', 400);
 
                 const allJournals = loadJSON(JOURNAL_FILE, {});
                 if (!allJournals[session.username]) allJournals[session.username] = [];
 
-                const entry = {
-                    id: Date.now().toString(36) + '-' + Math.random().toString(36).substr(2, 5),
-                    date: date || new Date().toISOString().split('T')[0],
-                    title: title || '',
-                    content,
-                    category: category || 'general',
-                    value: value != null && value !== '' ? parseFloat(value) : null,
-                    valueUnit: valueUnit || '',
-                    photo: photo || null,
-                };
+                const entry = newJournalEntry(body);
 
                 allJournals[session.username].unshift(entry);
                 saveJSON(JOURNAL_FILE, allJournals);
@@ -624,7 +870,7 @@ function handleAPI(req, res) {
 
                 // Clean up photo file if present
                 const entry = userEntries.find(e => e.id === entryId);
-                if (entry?.photo) {
+                if (entry?.photo && SAFE_PHOTO_PATH.test(entry.photo)) {
                     const photoPath = path.join(PUBLIC_DIR, entry.photo);
                     try { fs.unlinkSync(photoPath); } catch {}
                 }
@@ -638,8 +884,10 @@ function handleAPI(req, res) {
             sendError('Not Found', 404);
 
         } catch (error) {
+            if (error.status) return sendError(error.message, error.status);
+            if (error.message === 'Invalid JSON') return sendError('Invalid JSON', 400);
             console.error('API Error:', error);
-            sendError(error.message || 'Server Error', 500);
+            sendError('Server Error', 500);
         }
     })();
 }

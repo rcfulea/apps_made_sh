@@ -387,3 +387,215 @@
     color: var(--color-accent);
     font-weight: 700;
 }
+
+/* Plant name under each cell: only shown when printing */
+.cell-label {
+    display: none;
+}
+
+/* ===========================================
+   Season (Gantt) view
+   =========================================== */
+.season-view {
+    flex: 1;
+    overflow: auto;
+    padding: var(--spacing-lg);
+}
+
+.season-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--spacing-md);
+    margin-bottom: var(--spacing-md);
+    font-size: var(--font-size-sm);
+    color: var(--color-text-secondary);
+}
+
+.season-legend > span {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.season-legend .bar {
+    display: inline-block;
+    width: 24px;
+    height: 10px;
+}
+
+.season-grid {
+    min-width: 760px;
+    background: var(--color-surface);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+    padding: var(--spacing-sm) var(--spacing-md);
+}
+
+.season-row {
+    display: grid;
+    grid-template-columns: minmax(180px, 240px) repeat(12, 1fr);
+    align-items: center;
+    min-height: 30px;
+}
+
+.season-header {
+    font-size: var(--font-size-sm);
+    font-weight: 600;
+    color: var(--color-text-secondary);
+    border-bottom: 1px solid var(--color-bg-dark);
+}
+
+.season-month {
+    text-align: center;
+    padding: 4px 0;
+}
+
+.season-month.now {
+    color: var(--color-primary);
+}
+
+.season-group {
+    margin-top: var(--spacing-sm);
+    padding: 6px 0 2px;
+    font-weight: 700;
+    color: var(--color-secondary);
+    border-bottom: 1px solid var(--color-bg-dark);
+}
+
+.season-label {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    font-size: var(--font-size-sm);
+}
+
+.season-label img {
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+}
+
+.season-label span:first-of-type {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.season-count {
+    color: var(--color-text-secondary);
+    font-size: 11px;
+    flex-shrink: 0;
+}
+
+.season-cell {
+    height: 30px;
+    display: flex;
+    align-items: center;
+    border-left: 1px solid var(--color-bg);
+}
+
+.season-cell.now {
+    background: rgba(46, 125, 50, 0.08);
+}
+
+.season-cell .bar {
+    width: 100%;
+    height: 12px;
+}
+
+.bar.grow {
+    background: #81c784;
+}
+
+.bar.harvest {
+    background: #ff9800;
+}
+
+.bar.sow {
+    background: repeating-linear-gradient(45deg, #90caf9, #90caf9 3px, #e3f2fd 3px, #e3f2fd 6px);
+}
+
+/* ===========================================
+   Print: current view only, with plant names
+   =========================================== */
+@media print {
+    .app-header,
+    .sidebar,
+    .garden-toolbar,
+    .outline-hint,
+    .bed-actions,
+    #toast-container {
+        display: none !important;
+    }
+
+    .app-main,
+    .garden-section,
+    .garden-area,
+    .season-view {
+        height: auto !important;
+        overflow: visible !important;
+        background: #fff;
+    }
+
+    .bed {
+        break-inside: avoid;
+    }
+
+    .cell-label {
+        display: block;
+        position: absolute;
+        bottom: 0;
+        left: 0;
+        right: 0;
+        font-size: 7px;
+        line-height: 1.1;
+        text-align: center;
+        background: rgba(255, 255, 255, 0.85);
+        overflow: hidden;
+        white-space: nowrap;
+        text-overflow: ellipsis;
+        z-index: 9;
+    }
+
+    .cell-variety,
+    .cell-badge,
+    .cell-multi-badge {
+        display: none;
+    }
+
+    .zone-labels text {
+        display: inline;
+    }
+
+    * {
+        -webkit-print-color-adjust: exact;
+        print-color-adjust: exact;
+    }
+
+    /* Printing a modal (e.g. tasks): only the modal */
+    body.print-modal .app-main {
+        display: none !important;
+    }
+
+    body:not(.print-modal) .modal-overlay {
+        display: none !important;
+    }
+
+    body.print-modal .modal-overlay {
+        position: static !important;
+        background: none !important;
+    }
+
+    body.print-modal .modal {
+        box-shadow: none;
+        width: 100% !important;
+        max-height: none !important;
+    }
+
+    body.print-modal .modal-footer,
+    body.print-modal .modal-close,
+    body.print-modal .tasks-month-nav button {
+        display: none !important;
+    }
+}

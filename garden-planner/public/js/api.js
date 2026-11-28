@@ -36,7 +36,7 @@ const API = (() => {
             const data = await response.json().catch(() => ({}));
 
             if (!response.ok) {
-                throw new Error(data.error || `Request failed: ${response.status}`);
+                throw Object.assign(new Error(data.error || `Request failed: ${response.status}`), { status: response.status, data });
             }
 
             return data;
@@ -177,6 +177,30 @@ const API = (() => {
         });
     }
 
+    // ==========================================
+    // Settings & Agent API tokens
+    // ==========================================
+
+    async function getSettings() {
+        return request('/settings');
+    }
+
+    async function saveSettings(settings) {
+        return request('/settings', { method: 'POST', body: settings });
+    }
+
+    async function getTokens() {
+        return request('/tokens');
+    }
+
+    async function createToken(label) {
+        return request('/tokens', { method: 'POST', body: { label } });
+    }
+
+    async function deleteToken(id) {
+        return request(`/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    }
+
     async function deleteJournalEntry(entryId) {
         return request(`/journal/${encodeURIComponent(entryId)}`, {
             method: 'DELETE',
@@ -214,6 +238,12 @@ const API = (() => {
         addJournalEntry,
         deleteJournalEntry,
         uploadJournalPhoto,
+
+        getSettings,
+        saveSettings,
+        getTokens,
+        createToken,
+        deleteToken,
     };
 
     // ==========================================

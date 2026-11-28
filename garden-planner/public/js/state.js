@@ -297,8 +297,9 @@ const State = (() => {
         // Normalize to array of active months
         let activeMonths;
         if (monthsOrMonth === null) {
-            // Default: all months (plant visible year-round until user customizes)
-            activeMonths = Array.from({length: 12}, (_, i) => i);
+            // Default: the plant's usual season from its calendar (all year if it has none)
+            const plant = typeof Plants !== 'undefined' ? Plants.getPlant(plantId) : null;
+            activeMonths = GardenLogic.inGroundMonths(plant);
         } else if (Array.isArray(monthsOrMonth)) {
             activeMonths = monthsOrMonth;
         } else {
@@ -656,89 +657,7 @@ const State = (() => {
     // Outlined zones (cells fully enclosed by borders)
     // ==========================================
 
-    const SIDES = ['top', 'right', 'bottom', 'left'];
-    const OPPOSITE_SIDE = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
-    const SIDE_DELTA = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
-
-    /**
-     * Split a bed into outlined zones.
-     * A border line between two cells exists if either cell holds the key for it.
-     * Cells reachable from outside the bed without crossing a line are "open ground";
-     * every other connected group of cells is one outlined zone.
-     * Works on live beds (borders: Set) and on saved plan data (borders: Array).
-     * @returns {{ zoneOf: number[], zones: {id: number, anchor: number, cells: number[], name: string}[] }}
-     *          zoneOf[cellIndex] is the zone id, or -1 for open ground.
-     */
-    function computeZones(bed) {
-        const width = bed.width;
-        const height = bed.height;
-        const borders = bed.borders instanceof Set ? bed.borders : new Set(bed.borders || []);
-        const total = width * height;
-        const OPEN = -2;
-        const zoneOf = new Array(total).fill(-1);
-
-        const isBlocked = (idx, side) => {
-            if (borders.has(`${idx}-${side}`)) return true;
-            const [dx, dy] = SIDE_DELTA[side];
-            const nx = (idx % width) + dx;
-            const ny = Math.floor(idx / width) + dy;
-            if (nx < 0 || ny < 0 || nx >= width || ny >= height) return false;
-            return borders.has(`${ny * width + nx}-${OPPOSITE_SIDE[side]}`);
-        };
-
-        const flood = (seeds, mark) => {
-            const stack = [...seeds];
-            const cells = [];
-            seeds.forEach(i => { zoneOf[i] = mark; });
-            while (stack.length) {
-                const idx = stack.pop();
-                cells.push(idx);
-                const x = idx % width;
-                const y = Math.floor(idx / width);
-                SIDES.forEach(side => {
-                    const [dx, dy] = SIDE_DELTA[side];
-                    const nx = x + dx, ny = y + dy;
-                    if (nx < 0 || ny < 0 || nx >= width || ny >= height) return;
-                    const n = ny * width + nx;
-                    if (zoneOf[n] !== -1 || isBlocked(idx, side)) return;
-                    zoneOf[n] = mark;
-                    stack.push(n);
-                });
-            }
-            return cells;
-        };
-
-        // Open ground: everything reachable from outside the bed's edge
-        const openSeeds = [];
-        for (let idx = 0; idx < total; idx++) {
-            const x = idx % width;
-            const y = Math.floor(idx / width);
-            const onEdge = (y === 0 && !isBlocked(idx, 'top')) ||
-                (y === height - 1 && !isBlocked(idx, 'bottom')) ||
-                (x === 0 && !isBlocked(idx, 'left')) ||
-                (x === width - 1 && !isBlocked(idx, 'right'));
-            if (onEdge && zoneOf[idx] === -1) {
-                zoneOf[idx] = OPEN;
-                openSeeds.push(idx);
-            }
-        }
-        flood(openSeeds, OPEN);
-
-        const zones = [];
-        for (let idx = 0; idx < total; idx++) {
-            if (zoneOf[idx] !== -1) continue;
-            const id = zones.length;
-            const cells = flood([idx], id).sort((a, b) => a - b);
-            const name = (bed.zoneNames && bed.zoneNames[idx]) || `Bed ${id + 1}`;
-            zones.push({ id, anchor: idx, cells, name });
-        }
-
-        for (let idx = 0; idx < total; idx++) {
-            if (zoneOf[idx] === OPEN) zoneOf[idx] = -1;
-        }
-
-        return { zoneOf, zones };
-    }
+    const { SIDES, OPPOSITE_SIDE, SIDE_DELTA, computeZones } = GardenLogic;
 
     /**
      * Zones for a live bed by id

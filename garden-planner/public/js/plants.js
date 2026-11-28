@@ -163,12 +163,24 @@ const Plants = (() => {
   /**
    * Show plant details in sidebar
    */
+  function escapeHtml(str) {
+    return String(str ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
   function showDetails(plantId) {
     const plant = getPlant(plantId);
     if (!plant || !detailsPanel || !detailsContent) return;
 
     const companions = plant.companions || [];
     const antagonists = plant.antagonists || [];
+    const cal = GardenLogic.calendarOf(plant);
+    const monthList = (months) => GardenLogic.monthRuns(months)
+      .map(r => r.start === r.end ? GardenLogic.MONTH_NAMES[r.start] : `${GardenLogic.MONTH_NAMES[r.start]}–${GardenLogic.MONTH_NAMES[r.end]}`)
+      .join(', ');
+    const calendarRows = cal ? [
+      ['Sow indoors', cal.sowIndoor], ['Sow outdoors', cal.sowOutdoor],
+      ['Plant out', cal.plantOut], ['Harvest', cal.harvest],
+    ].filter(([, months]) => months.length > 0) : [];
 
     detailsContent.innerHTML = `
       <img class="detail-plant-icon" 
@@ -208,7 +220,19 @@ const Plants = (() => {
         </div>
       ` : ''}
       
-      ${plant.sowIndoor !== undefined || plant.sowOutdoor !== undefined ? `
+      ${cal ? `
+        <div class="detail-section">
+          <h4>Calendar (northern England)</h4>
+          <p>
+            ${calendarRows.map(([label, months]) => `${label}: ${monthList(months)}`).join('<br>')}
+            ${cal.perennial ? '<br>Perennial' : ''}
+            ${cal.tender ? '<br>❄️ Frost-tender: plant out after the last frost' : ''}
+            ${cal.care.map(c => `<br>✂️ ${escapeHtml(c.task)}: ${monthList(c.months)}`).join('')}
+          </p>
+        </div>
+      ` : ''}
+
+      ${!cal && (plant.sowIndoor !== undefined || plant.sowOutdoor !== undefined) ? `
         <div class="detail-section">
           <h4>Sowing</h4>
           <p>
@@ -218,7 +242,7 @@ const Plants = (() => {
         </div>
       ` : ''}
       
-      ${plant.harvest !== undefined ? `
+      ${!cal && plant.harvest !== undefined ? `
         <div class="detail-section">
           <h4>Harvest</h4>
           <p>${plant.harvest} weeks from sowing</p>
