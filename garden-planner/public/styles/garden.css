@@ -110,36 +110,43 @@
     box-shadow: inset 0 0 0 3px var(--color-primary);
 }
 
-/* Cell Borders (The Fixed System!) */
-.cell::before,
-.cell::after {
-    content: '';
+/* Outline lines - SVG overlay drawn by Borders.renderOverlay */
+.border-overlay {
     position: absolute;
-    background: transparent;
+    top: 0;
+    left: 0;
     pointer-events: none;
-    z-index: 10;
+    z-index: 8;
+    overflow: visible;
 }
 
-/* Border classes - applied via JS */
-.cell.border-top {
-    box-shadow: inset 0 3px 0 0 var(--color-secondary);
+.border-lines line {
+    stroke: var(--color-outline);
+    stroke-width: 5;
+    stroke-linecap: square;
 }
 
-.cell.border-right {
-    box-shadow: inset -3px 0 0 0 var(--color-secondary);
+.zone-labels text {
+    display: none;
+    font-size: 10px;
+    font-weight: 700;
+    fill: var(--color-outline);
+    paint-order: stroke;
+    stroke: #fff;
+    stroke-width: 3px;
 }
 
-.cell.border-bottom {
-    box-shadow: inset 0 -3px 0 0 var(--color-secondary);
+.garden-area.border-mode .zone-labels text {
+    display: inline;
 }
 
-.cell.border-left {
-    box-shadow: inset 3px 0 0 0 var(--color-secondary);
+/* Cells inside an outline get a soft tint while outlining */
+.garden-area.border-mode .cell.in-zone {
+    background: #fff3c4;
 }
 
-/* Combined borders - need to use pseudo-elements for multiple */
-.cell[data-borders] {
-    /* Borders are rendered via JS-applied pseudo-element styles */
+[data-theme="dark"] .garden-area.border-mode .cell.in-zone {
+    background: #4d5a2a;
 }
 
 /* Cell with Plant */
@@ -186,6 +193,8 @@
 /* Cell in border mode */
 .garden-area.border-mode .cell {
     cursor: crosshair;
+    touch-action: none;
+    user-select: none;
 }
 
 .garden-area.border-mode .cell:hover {
@@ -200,6 +209,11 @@
     background: rgba(255, 152, 0, 0.15);
     pointer-events: none;
     z-index: 20;
+}
+
+.border-selection.erasing {
+    border-color: var(--color-error, #f44336);
+    background: rgba(244, 67, 54, 0.15);
 }
 
 /* Empty state */
@@ -349,4 +363,27 @@
 
 .cell-antagonist {
     box-shadow: inset 0 0 0 2px #f44336, 0 0 6px rgba(244, 67, 54, 0.4);
+}
+/* Outline mode hint bar */
+.outline-hint {
+    padding: var(--spacing-xs) var(--spacing-md);
+    font-size: var(--font-size-sm);
+    background: #fff8e1;
+    color: #5d4037;
+    border-bottom: 1px solid #ffe082;
+}
+
+.outline-hint kbd {
+    padding: 0 4px;
+    border: 1px solid #bcaaa4;
+    border-radius: 3px;
+    background: #fff;
+    font-size: 0.85em;
+}
+
+/* Save button with unsaved changes */
+#btn-save.unsaved::after {
+    content: ' •';
+    color: var(--color-accent);
+    font-weight: 700;
 }

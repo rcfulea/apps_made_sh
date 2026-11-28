@@ -11,7 +11,7 @@ A beautiful, web-based garden planning application with drag-and-drop planting, 
 - **Seasonal Timeline**: View what's growing throughout the year
 - **Square Foot Gardening Mode**: Shows plants per square foot
 - **Companion Planting**: Visual indicators for good/bad plant neighbors
-- **Border Mode**: Draw borders and paths with rectangle selection
+- **Outline Mode**: Drag rectangles to outline beds inside an area (Shift+drag or 🧽 Erase to remove lines). Outlined beds can be named and are used by Summary, Stats, crop Rotation and companion hints
 - **Save/Load Plans**: Multiple named garden plans per user
 - **Multi-User Support**: User accounts with password authentication
 - **Admin Panel**: Manage users and their permissions
@@ -82,8 +82,12 @@ Drag plants from the palette to your garden beds. The timeline slider shows seas
 ### Square Foot Mode
 Shows how many plants fit per square foot based on spacing requirements.
 
-### Border Mode
-Draw paths, borders, and infrastructure by clicking and dragging rectangles.
+### Outline Mode
+Drag across cells to outline a bed; drag the same rectangle again to remove it, or hold Shift (or toggle 🧽 Erase) to wipe any lines in the dragged area. Every group of cells fully enclosed by lines becomes an outlined bed:
+- **Summary** lists each outlined bed with its plants, can count only outlined cells, and lets you rename beds (✏️)
+- **Stats** shows outlined bed count and utilization
+- **Companion hints** only compare plants within the same outlined bed
+- **Rotation** flags a plant family grown in the same spot in more than one saved plan, grouped by outlined bed
 
 ## Tech Stack
 

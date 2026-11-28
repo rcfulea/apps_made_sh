@@ -14,6 +14,9 @@ const App = (() => {
     let editingBedId = null;
     let editingCellIndex = null;
 
+    // Unsaved-changes tracking
+    let hasUnsavedChanges = false;
+
     // Clipboard for copy/paste
     let clipboard = null;
     let selectedBedId = null;
@@ -60,6 +63,21 @@ const App = (() => {
         setupNotesHandlers();
         setupStatsAndRotationHandlers();
         setupJournalHandlers();
+        setupUnsavedChangesGuard();
+    }
+
+    function setUnsaved(value) {
+        hasUnsavedChanges = value;
+        document.getElementById('btn-save')?.classList.toggle('unsaved', value);
+    }
+
+    function setupUnsavedChangesGuard() {
+        State.subscribe('bedsChange', () => setUnsaved(true));
+        window.addEventListener('beforeunload', (e) => {
+            if (!hasUnsavedChanges) return;
+            e.preventDefault();
+            e.returnValue = '';
+        });
     }
 
     // ==========================================
@@ -359,9 +377,19 @@ const App = (() => {
 
         // Border mode toggle (button)
         const borderBtn = document.getElementById('toggle-borders');
+        const eraseBtn = document.getElementById('toggle-border-erase');
         borderBtn?.addEventListener('click', () => {
             const isActive = borderBtn.classList.toggle('active');
             State.set({ mode: isActive ? 'border' : 'plant' });
+            eraseBtn?.classList.toggle('hidden', !isActive);
+            document.getElementById('outline-hint')?.classList.toggle('hidden', !isActive);
+            if (!isActive) {
+                eraseBtn?.classList.remove('active');
+                Borders.setEraser(false);
+            }
+        });
+        eraseBtn?.addEventListener('click', () => {
+            Borders.setEraser(eraseBtn.classList.toggle('active'));
         });
 
         // Summary button
@@ -391,10 +419,9 @@ const App = (() => {
         const plants = State.getProperty('plants') || [];
         const borderedOnly = document.getElementById('summary-bordered-only')?.checked || false;
 
-        // Helper: check if a cell has any borders
-        function cellHasBorder(bedId, cellIndex) {
-            return ['top','right','bottom','left'].some(side => State.hasBorder(bedId, cellIndex, side));
-        }
+        // Outlined zones per area: a cell counts as outlined if it lies inside an outline
+        const zonesByBed = {};
+        beds.forEach(bed => { zonesByBed[bed.id] = State.computeZones(bed); });
 
         // Collect all plants across all beds
         const plantCounts = {};
@@ -403,14 +430,15 @@ const App = (() => {
         let totalPlantsWithSFG = 0;
 
         beds.forEach(bed => {
+            const { zoneOf } = zonesByBed[bed.id];
             bed.cells.forEach((cell, cellIdx) => {
-                // If bordered-only mode, skip cells without borders
-                if (borderedOnly && !cellHasBorder(bed.id, cellIdx)) return;
+                // If outlined-only mode, skip cells outside every outline
+                if (borderedOnly && zoneOf[cellIdx] < 0) return;
 
                 totalCells++;
                 if (cell && cell.plantings) {
+                    if (cell.plantings.length > 0) usedCells++;
                     cell.plantings.forEach(planting => {
-                        usedCells++;
                         const key = planting.plantId + (planting.variety ? `|${planting.variety}` : '');
 
                         // Get plant data for perSquare
@@ -468,7 +496,7 @@ const App = (() => {
             <div style="margin-bottom:10px;display:flex;align-items:center;gap:8px;">
                 <label style="display:flex;align-items:center;gap:4px;cursor:pointer;font-size:13px;">
                     <input type="checkbox" id="summary-bordered-only" ${borderedOnly ? 'checked' : ''}>
-                    Count only outlined cells
+                    Count only cells inside outlined beds
                 </label>
             </div>
         `;
@@ -520,9 +548,9 @@ const App = (() => {
 
                 html += `
                     <div class="summary-plant">
-                        ${icon ? `<img src="icons/${icon}" alt="${plantName}">` : ''}
+                        ${icon ? `<img src="icons/${escapeHtml(icon)}" alt="${escapeHtml(plantName)}">` : ''}
                         <div class="summary-plant-info">
-                            <div class="summary-plant-name">${plantName}${variety}</div>
+                            <div class="summary-plant-name">${escapeHtml(plantName + variety)}</div>
                             <div class="summary-plant-meta">
                                 ${sfgInfo}
                                 ${monthsStr ? ` • Active: ${monthsStr}` : ''}
@@ -535,12 +563,67 @@ const App = (() => {
             html += '</div>';
         }
 
+        html += renderZoneSummary(beds, zonesByBed, plants);
+
         summaryContent.innerHTML = html;
 
         // Wire up bordered-only toggle to re-generate
         document.getElementById('summary-bordered-only')?.addEventListener('change', () => {
             generateSummary();
         });
+
+        // Rename outlined beds
+        summaryContent.querySelectorAll('[data-rename-zone]').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const { bedId, anchor, name } = btn.dataset;
+                const newName = prompt('Name this outlined bed:', name);
+                if (newName === null) return;
+                State.setZoneName(bedId, parseInt(anchor), newName.trim());
+                generateSummary();
+            });
+        });
+    }
+
+    /**
+     * Per-outlined-bed breakdown for the summary modal
+     */
+    function renderZoneSummary(beds, zonesByBed, plants) {
+        const sections = beds.map(bed => {
+            const { zones } = zonesByBed[bed.id];
+            if (zones.length === 0) return '';
+
+            const rows = zones.map(zone => {
+                const counts = {};
+                let used = 0;
+                zone.cells.forEach(idx => {
+                    const plantings = State.getAllPlantings(bed.id, idx);
+                    if (plantings.length > 0) used++;
+                    plantings.forEach(p => { counts[p.plantId] = (counts[p.plantId] || 0) + 1; });
+                });
+
+                const chips = Object.entries(counts).sort((a, b) => b[1] - a[1]).map(([plantId, n]) => {
+                    const plant = plants.find(p => p.id === plantId);
+                    const label = plant ? plant.label : plantId;
+                    const icon = plant ? (plant.file || plant.id + '.svg') : '';
+                    return `<span class="zone-chip">${icon ? `<img src="icons/${escapeHtml(icon)}" alt="">` : ''}${escapeHtml(label)} ×${n}</span>`;
+                }).join('') || '<span class="zone-empty">Empty</span>';
+
+                return `
+                    <div class="zone-row">
+                        <div class="zone-row-header">
+                            <strong>${escapeHtml(zone.name)}</strong>
+                            <span class="zone-meta">${used}/${zone.cells.length} cells used</span>
+                            <button class="btn btn-icon" title="Rename" data-rename-zone
+                                data-bed-id="${escapeHtml(bed.id)}" data-anchor="${zone.anchor}" data-name="${escapeHtml(zone.name)}">✏️</button>
+                        </div>
+                        <div class="zone-chips">${chips}</div>
+                    </div>`;
+            }).join('');
+
+            return `<div class="summary-bed"><h4>${escapeHtml(bed.name)} — outlined beds</h4>${rows}</div>`;
+        }).join('');
+
+        return sections;
     }
 
     // ==========================================
@@ -631,6 +714,7 @@ const App = (() => {
 
             try {
                 await API.savePlan(name, State.serialize());
+                setUnsaved(false);
                 State.set({ currentPlanName: name });
                 updatePlanDisplay();
                 closeModal();
@@ -703,6 +787,7 @@ const App = (() => {
     async function saveGarden() {
         try {
             await API.saveGarden(State.serialize());
+            setUnsaved(false);
             showToast('Garden saved!', 'success');
         } catch (error) {
             showToast(error.message || 'Save failed', 'error');
@@ -714,6 +799,7 @@ const App = (() => {
         if (planName && planName !== 'default') {
             try {
                 await API.savePlan(planName, State.serialize());
+                setUnsaved(false);
                 showToast(`Saved "${planName}"`, 'success');
             } catch (error) {
                 showToast(error.message || 'Save failed', 'error');
@@ -727,6 +813,7 @@ const App = (() => {
         try {
             const data = await API.loadGarden();
             State.deserialize(data);
+            setUnsaved(false);
             updatePlanDisplay();
         } catch (error) {
             console.warn('No saved garden found');
@@ -747,8 +834,8 @@ const App = (() => {
 
             listEl.innerHTML = plans.map(name => `
         <div class="plan-item ${name === State.getProperty('currentPlanName') ? 'active' : ''}" 
-             data-plan-name="${name}">
-          <span>${name}</span>
+             data-plan-name="${escapeHtml(name)}">
+          <span>${escapeHtml(name)}</span>
           <button class="btn btn-icon" data-action="delete" title="Delete">×</button>
         </div>
       `).join('');
@@ -769,6 +856,7 @@ const App = (() => {
                     // Load plan
                     const data = await API.loadPlan(planName);
                     State.deserialize(data);
+                    setUnsaved(false);
                     State.set({ currentPlanName: planName });
                     updatePlanDisplay();
                     closeModal();
@@ -795,26 +883,6 @@ const App = (() => {
                 saveBtn.textContent = '💾 Save';
             }
         }
-    }
-
-    // ==========================================
-    // Keyboard Shortcuts
-    // ==========================================
-
-    function setupKeyboardShortcuts() {
-        document.addEventListener('keydown', (e) => {
-            // Escape to close modals
-            if (e.key === 'Escape') {
-                closeModal();
-                Plants.hideDetails();
-            }
-
-            // Ctrl+S to save
-            if (e.ctrlKey && e.key === 's') {
-                e.preventDefault();
-                saveCurrent();
-            }
-        });
     }
 
     // ==========================================
@@ -1372,11 +1440,15 @@ const App = (() => {
         const bed = State.getBed(bedId);
         if (!bed) return;
 
-        // Highlight all cells in the same bed
+        // Only compare with plants in the same outlined bed (or, outside any
+        // outline, with the other un-outlined cells of this area)
+        const { zoneOf } = State.computeZones(bed);
+
         const allCells = document.querySelectorAll(`.cell[data-bed-id="${bedId}"]`);
         allCells.forEach(otherCell => {
             const otherIndex = parseInt(otherCell.dataset.cellIndex);
             if (otherIndex === cellIndex) return;
+            if (zoneOf[otherIndex] !== zoneOf[cellIndex]) return;
 
             const otherPlanting = State.getActivePlanting(bedId, otherIndex, viewMonth);
             if (!otherPlanting) return;
@@ -1423,13 +1495,22 @@ const App = (() => {
 
         let totalCells = 0;
         let occupiedCells = 0;
+        let outlinedBeds = 0;
+        let outlinedCells = 0;
+        let outlinedOccupied = 0;
         const familyCounts = {};
         const plantUsage = {};
 
         beds.forEach(bed => {
+            const { zoneOf, zones } = State.computeZones(bed);
+            outlinedBeds += zones.length;
             bed.cells.forEach((cell, idx) => {
                 totalCells++;
                 const allPlantings = State.getAllPlantings(bed.id, idx);
+                if (zoneOf[idx] >= 0) {
+                    outlinedCells++;
+                    if (allPlantings.length > 0) outlinedOccupied++;
+                }
                 if (allPlantings.length > 0) {
                     occupiedCells++;
                     allPlantings.forEach(p => {
@@ -1445,6 +1526,8 @@ const App = (() => {
         });
 
         const utilization = totalCells > 0 ? Math.round((occupiedCells / totalCells) * 100) : 0;
+        const outlinedUtilization = outlinedCells > 0 ? Math.round((outlinedOccupied / outlinedCells) * 100) : 0;
+        const utilColor = (pct) => pct > 70 ? '#4caf50' : pct > 40 ? '#ff9800' : '#f44336';
 
         // Sort plants by usage
         const topPlants = Object.entries(plantUsage)
@@ -1466,6 +1549,9 @@ const App = (() => {
                         <tr><td style="padding:4px 8px;">Total Cells</td><td style="font-weight:bold;text-align:right;">${totalCells}</td></tr>
                         <tr><td style="padding:4px 8px;">Occupied Cells</td><td style="font-weight:bold;text-align:right;">${occupiedCells}</td></tr>
                         <tr><td style="padding:4px 8px;">Utilization</td><td style="font-weight:bold;text-align:right;color:${utilization > 70 ? '#4caf50' : utilization > 40 ? '#ff9800' : '#f44336'};">${utilization}%</td></tr>
+                        ${outlinedBeds > 0 ? `
+                        <tr><td style="padding:4px 8px;">Outlined Beds</td><td style="font-weight:bold;text-align:right;">${outlinedBeds} (${outlinedCells} cells)</td></tr>
+                        <tr><td style="padding:4px 8px;">Utilization in Outlined Beds</td><td style="font-weight:bold;text-align:right;color:${utilColor(outlinedUtilization)};">${outlinedUtilization}%</td></tr>` : ''}
                         <tr><td style="padding:4px 8px;">Total Plantings</td><td style="font-weight:bold;text-align:right;">${totalPlantings}</td></tr>
                         <tr><td style="padding:4px 8px;">Plant Families</td><td style="font-weight:bold;text-align:right;">${familyEntries.length}</td></tr>
                     </table>
@@ -1477,7 +1563,7 @@ const App = (() => {
                         const color = familyColors[i % familyColors.length];
                         return `<div style="display:flex;align-items:center;gap:6px;margin-bottom:4px;">
                             <div style="width:12px;height:12px;border-radius:2px;background:${color};flex-shrink:0;"></div>
-                            <span style="flex:1;font-size:13px;">${family}</span>
+                            <span style="flex:1;font-size:13px;">${escapeHtml(family)}</span>
                             <span style="font-size:12px;color:#666;">${count} (${pct}%)</span>
                             <div style="width:60px;height:8px;background:#eee;border-radius:4px;overflow:hidden;">
                                 <div style="width:${pct}%;height:100%;background:${color};border-radius:4px;"></div>
@@ -1491,7 +1577,7 @@ const App = (() => {
             <table style="width:100%;border-collapse:collapse;font-size:13px;">
                 <tr style="background:#f5f5f5;"><th style="text-align:left;padding:4px 8px;">Plant</th><th style="text-align:right;padding:4px 8px;">Plantings</th></tr>
                 ${topPlants.map(([name, count]) => `
-                    <tr><td style="padding:4px 8px;">${name}</td><td style="text-align:right;padding:4px 8px;font-weight:bold;">${count}</td></tr>
+                    <tr><td style="padding:4px 8px;">${escapeHtml(name)}</td><td style="text-align:right;padding:4px 8px;font-weight:bold;">${count}</td></tr>
                 `).join('')}
             </table>` : ''}
         `;
@@ -1538,10 +1624,7 @@ const App = (() => {
         openModal('modal-rotation');
 
         try {
-            const plansData = await API.getPlans();
-            const plans = Array.isArray(plansData) ? plansData :
-                         (plansData?.plans || Object.keys(plansData || {}).map(name => ({ name })));
-            
+            const { plans = [] } = await API.getPlans();
             const plants = State.getProperty('plants') || [];
 
             if (plans.length < 2) {
@@ -1549,53 +1632,68 @@ const App = (() => {
                 return;
             }
 
-            // Load each plan and analyze families per bed
-            const planFamilies = {};
+            // history["Area name|x,y"][family] = Set of plan names that grew it there
+            const history = {};
+            let analyzed = 0;
 
-            for (const plan of plans) {
-                const planName = plan.name || plan;
+            for (const planName of plans) {
+                let data;
                 try {
-                    const data = await API.getGarden(planName);
-                    if (!data || !data.beds) continue;
-
-                    planFamilies[planName] = {};
-                    data.beds.forEach(bed => {
-                        const families = new Set();
-                        (bed.cells || []).forEach(cell => {
-                            if (!cell) return;
-                            const plantings = cell.plantings || (cell.plantId ? [cell] : []);
-                            plantings.forEach(p => {
-                                const plant = plants.find(pl => pl.id === (p.plantId || ''));
-                                if (plant?.family) families.add(plant.family);
-                            });
-                        });
-                        planFamilies[planName][bed.name] = Array.from(families);
-                    });
+                    data = await API.loadPlan(planName);
                 } catch (e) {
                     console.warn(`Could not load plan: ${planName}`, e);
+                    continue;
                 }
-            }
+                if (!data || !data.beds) continue;
+                analyzed++;
 
-            // Find repeated families per bed across plans
-            const warnings = [];
-            const bedNames = new Set();
-            Object.values(planFamilies).forEach(beds => {
-                Object.keys(beds).forEach(name => bedNames.add(name));
-            });
-
-            bedNames.forEach(bedName => {
-                const familyHistory = {};
-                Object.entries(planFamilies).forEach(([planName, beds]) => {
-                    (beds[bedName] || []).forEach(family => {
-                        if (!familyHistory[family]) familyHistory[family] = [];
-                        familyHistory[family].push(planName);
+                data.beds.forEach(bed => {
+                    (bed.cells || []).forEach((cell, idx) => {
+                        if (!cell) return;
+                        const plantings = cell.plantings || (cell.plantId ? [cell] : []);
+                        const key = `${bed.name}|${idx % bed.width},${Math.floor(idx / bed.width)}`;
+                        plantings.forEach(p => {
+                            const family = plants.find(pl => pl.id === p.plantId)?.family;
+                            if (!family) return;
+                            history[key] = history[key] || {};
+                            (history[key][family] = history[key][family] || new Set()).add(planName);
+                        });
                     });
                 });
+            }
 
-                Object.entries(familyHistory).forEach(([family, planNames]) => {
-                    if (planNames.length > 1) {
-                        warnings.push({ bedName, family, plans: planNames });
-                    }
+            // Group repeats by the outlined bed they fall in on the current
+            // garden; cells outside any outline group by area
+            const groups = {}; // label -> family -> Set(plans)
+            const addRepeat = (label, family, planSet) => {
+                groups[label] = groups[label] || {};
+                const target = (groups[label][family] = groups[label][family] || new Set());
+                planSet.forEach(p => target.add(p));
+            };
+            const seen = new Set();
+
+            (State.getProperty('beds') || []).forEach(bed => {
+                const { zoneOf, zones } = State.computeZones(bed);
+                bed.cells.forEach((_, idx) => {
+                    const key = `${bed.name}|${idx % bed.width},${Math.floor(idx / bed.width)}`;
+                    seen.add(key);
+                    const label = zoneOf[idx] >= 0 ? `${bed.name} › ${zones[zoneOf[idx]].name}` : bed.name;
+                    Object.entries(history[key] || {}).forEach(([family, planSet]) => {
+                        if (planSet.size > 1) addRepeat(label, family, planSet);
+                    });
+                });
+            });
+            Object.entries(history).forEach(([key, families]) => {
+                if (seen.has(key)) return;
+                Object.entries(families).forEach(([family, planSet]) => {
+                    if (planSet.size > 1) addRepeat(key.split('|')[0], family, planSet);
+                });
+            });
+
+            const warnings = [];
+            Object.entries(groups).forEach(([label, families]) => {
+                Object.entries(families).forEach(([family, planSet]) => {
+                    warnings.push({ label, family, plans: Array.from(planSet) });
                 });
             });
 
@@ -1604,22 +1702,22 @@ const App = (() => {
                     <div style="text-align:center;padding:20px;">
                         <div style="font-size:48px;">✅</div>
                         <h4>Great rotation!</h4>
-                        <p>No repeated plant families found across ${Object.keys(planFamilies).length} plans.</p>
+                        <p>No plant family grown in the same spot twice across ${analyzed} plans.</p>
                     </div>`;
             } else {
                 content.innerHTML = `
-                    <p style="margin-bottom:12px;">Found <strong>${warnings.length}</strong> repeated plant families across plans:</p>
+                    <p style="margin-bottom:12px;">Found <strong>${warnings.length}</strong> plant families grown in the same spot in more than one plan:</p>
                     <table style="width:100%;border-collapse:collapse;font-size:13px;">
                         <tr style="background:#f5f5f5;">
-                            <th style="text-align:left;padding:6px 8px;">Area</th>
+                            <th style="text-align:left;padding:6px 8px;">Bed</th>
                             <th style="text-align:left;padding:6px 8px;">Family</th>
                             <th style="text-align:left;padding:6px 8px;">Repeated In</th>
                         </tr>
                         ${warnings.map(w => `
                             <tr style="border-bottom:1px solid #eee;">
-                                <td style="padding:6px 8px;">${w.bedName}</td>
-                                <td style="padding:6px 8px;color:#e65100;font-weight:500;">⚠️ ${w.family}</td>
-                                <td style="padding:6px 8px;font-size:12px;">${w.plans.join(', ')}</td>
+                                <td style="padding:6px 8px;">${escapeHtml(w.label)}</td>
+                                <td style="padding:6px 8px;color:#e65100;font-weight:500;">⚠️ ${escapeHtml(w.family)}</td>
+                                <td style="padding:6px 8px;font-size:12px;">${escapeHtml(w.plans.join(', '))}</td>
                             </tr>
                         `).join('')}
                     </table>
@@ -1628,7 +1726,7 @@ const App = (() => {
                     </p>`;
             }
         } catch (error) {
-            content.innerHTML = `<p style="color:red;">Error analyzing rotation: ${error.message}</p>`;
+            content.innerHTML = `<p style="color:red;">Error analyzing rotation: ${escapeHtml(error.message)}</p>`;
         }
     }
 
@@ -1800,7 +1898,7 @@ const App = (() => {
     function escapeHtml(str) {
         const div = document.createElement('div');
         div.textContent = str;
-        return div.innerHTML;
+        return div.innerHTML.replace(/"/g, '&quot;');
     }
 
     function clearPhotoState() {
@@ -1918,7 +2016,20 @@ const App = (() => {
 
     function setupKeyboardShortcuts() {
         document.addEventListener('keydown', (e) => {
-            // Only handle when not in a text input
+            // Escape closes modals and the details panel (even from a text input)
+            if (e.key === 'Escape') {
+                closeModal();
+                Plants.hideDetails();
+            }
+
+            // Ctrl+S to save (even from a text input)
+            if (e.ctrlKey && e.key === 's') {
+                e.preventDefault();
+                saveCurrent();
+                return;
+            }
+
+            // Only handle the rest when not in a text input
             if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
 
             // Ctrl+C - Copy selected cell

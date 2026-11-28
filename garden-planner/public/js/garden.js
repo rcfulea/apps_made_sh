@@ -56,6 +56,7 @@ const Garden = (() => {
     function renderBed(bed) {
         const sfgMode = State.getProperty('sfgMode');
         const viewMonth = State.getProperty('viewMonth');
+        const { zoneOf, zones } = State.computeZones(bed);
 
         const cellsHtml = bed.cells.map((cell, index) => {
             const activePlanting = State.getActivePlanting(bed.id, index, viewMonth);
@@ -65,7 +66,7 @@ const Garden = (() => {
             const isVisible = !!activePlanting;
 
             return `
-        <div class="cell" 
+        <div class="cell${zoneOf[index] >= 0 ? ' in-zone' : ''}"
              data-bed-id="${bed.id}" 
              data-cell-index="${index}"
              data-visible="${isVisible}">
@@ -94,6 +95,7 @@ const Garden = (() => {
         </div>
         <div class="bed-grid" style="grid-template-columns: repeat(${bed.width}, 60px);">
           ${cellsHtml}
+          ${Borders.renderOverlay(bed, zones)}
         </div>
       </div>
     `;
@@ -128,26 +130,7 @@ const Garden = (() => {
 
                 // Click to edit
                 cellEl.addEventListener('click', (e) => handleCellClick(e, bedId, cellIndex));
-
-                // Border mode handlers
-                cellEl.addEventListener('mousedown', (e) => {
-                    if (e.button === 0) Borders.startDrawing(bedId, cellIndex, cellEl);
-                });
-                cellEl.addEventListener('mouseenter', () => {
-                    Borders.updateDrawing(bedId, cellIndex);
-                });
-                cellEl.addEventListener('mouseup', () => {
-                    Borders.finishDrawing(bedId, cellIndex);
-                });
-
-                // Render borders for this cell
-                Borders.renderCellBorders(bedId, cellIndex, cellEl);
             });
-        });
-
-        // Global mouseup to cancel border drawing
-        document.addEventListener('mouseup', () => {
-            Borders.cancelDrawing();
         });
     }
 
@@ -271,26 +254,11 @@ const Garden = (() => {
         });
     }
 
-    /**
-     * Render borders for a specific bed
-     */
-    function renderBedBorders(bedId) {
-        const bedEl = gardenArea.querySelector(`.bed[data-bed-id="${bedId}"]`);
-        if (!bedEl) return;
-
-        const cells = bedEl.querySelectorAll('.cell');
-        cells.forEach(cellEl => {
-            const cellIndex = parseInt(cellEl.dataset.cellIndex);
-            Borders.renderCellBorders(bedId, cellIndex, cellEl);
-        });
-    }
-
     // Public API
     return {
         init,
         renderAll,
         renderBed,
-        renderBedBorders,
         updateVisibility,
     };
 })();

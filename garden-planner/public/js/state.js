@@ -169,6 +169,7 @@ const State = (() => {
             cellSize: parseInt(cellSize) || 30,
             cells: [], // Array of cell objects
             borders: new Set(), // Set of border strings like "0-top", "3-right"
+            zoneNames: {}, // Outlined-bed names keyed by the zone's first cell index
         };
 
         // Initialize cells
@@ -259,6 +260,15 @@ const State = (() => {
             }
         });
         bed.borders = newBorders;
+
+        const newZoneNames = {};
+        Object.entries(bed.zoneNames || {}).forEach(([index, name]) => {
+            const idx = parseInt(index);
+            const x = idx % oldWidth;
+            const y = Math.floor(idx / oldWidth);
+            if (x < newWidth && y < newHeight) newZoneNames[y * newWidth + x] = name;
+        });
+        bed.zoneNames = newZoneNames;
 
         emit('bedResized', bed);
         emit('bedsChange', state.beds);
@@ -551,6 +561,8 @@ const State = (() => {
         const bed = getBed(bedId);
         if (!bed) return;
 
+        saveHistory();
+
         // Normalize rectangle
         const minX = Math.min(startX, endX);
         const maxX = Math.max(startX, endX);
@@ -604,6 +616,150 @@ const State = (() => {
 
         emit('bordersApplied', { bedId, minX, minY, maxX, maxY, added: shouldAdd });
         emit('bedsChange', state.beds);
+        saveHistory();
+    }
+
+    /**
+     * Remove every border line inside or along a rectangle of cells,
+     * including the neighbouring cells' keys for the rectangle's outer edges.
+     */
+    function eraseBordersInRect(bedId, startX, startY, endX, endY) {
+        const bed = getBed(bedId);
+        if (!bed) return;
+
+        saveHistory();
+
+        const minX = Math.min(startX, endX);
+        const maxX = Math.max(startX, endX);
+        const minY = Math.min(startY, endY);
+        const maxY = Math.max(startY, endY);
+
+        for (let y = minY; y <= maxY; y++) {
+            for (let x = minX; x <= maxX; x++) {
+                const idx = y * bed.width + x;
+                SIDES.forEach(side => {
+                    bed.borders.delete(`${idx}-${side}`);
+                    const [dx, dy] = SIDE_DELTA[side];
+                    const nx = x + dx, ny = y + dy;
+                    if (nx >= 0 && ny >= 0 && nx < bed.width && ny < bed.height) {
+                        bed.borders.delete(`${ny * bed.width + nx}-${OPPOSITE_SIDE[side]}`);
+                    }
+                });
+            }
+        }
+
+        emit('bedsChange', state.beds);
+        saveHistory();
+    }
+
+    // ==========================================
+    // Outlined zones (cells fully enclosed by borders)
+    // ==========================================
+
+    const SIDES = ['top', 'right', 'bottom', 'left'];
+    const OPPOSITE_SIDE = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+    const SIDE_DELTA = { top: [0, -1], bottom: [0, 1], left: [-1, 0], right: [1, 0] };
+
+    /**
+     * Split a bed into outlined zones.
+     * A border line between two cells exists if either cell holds the key for it.
+     * Cells reachable from outside the bed without crossing a line are "open ground";
+     * every other connected group of cells is one outlined zone.
+     * Works on live beds (borders: Set) and on saved plan data (borders: Array).
+     * @returns {{ zoneOf: number[], zones: {id: number, anchor: number, cells: number[], name: string}[] }}
+     *          zoneOf[cellIndex] is the zone id, or -1 for open ground.
+     */
+    function computeZones(bed) {
+        const width = bed.width;
+        const height = bed.height;
+        const borders = bed.borders instanceof Set ? bed.borders : new Set(bed.borders || []);
+        const total = width * height;
+        const OPEN = -2;
+        const zoneOf = new Array(total).fill(-1);
+
+        const isBlocked = (idx, side) => {
+            if (borders.has(`${idx}-${side}`)) return true;
+            const [dx, dy] = SIDE_DELTA[side];
+            const nx = (idx % width) + dx;
+            const ny = Math.floor(idx / width) + dy;
+            if (nx < 0 || ny < 0 || nx >= width || ny >= height) return false;
+            return borders.has(`${ny * width + nx}-${OPPOSITE_SIDE[side]}`);
+        };
+
+        const flood = (seeds, mark) => {
+            const stack = [...seeds];
+            const cells = [];
+            seeds.forEach(i => { zoneOf[i] = mark; });
+            while (stack.length) {
+                const idx = stack.pop();
+                cells.push(idx);
+                const x = idx % width;
+                const y = Math.floor(idx / width);
+                SIDES.forEach(side => {
+                    const [dx, dy] = SIDE_DELTA[side];
+                    const nx = x + dx, ny = y + dy;
+                    if (nx < 0 || ny < 0 || nx >= width || ny >= height) return;
+                    const n = ny * width + nx;
+                    if (zoneOf[n] !== -1 || isBlocked(idx, side)) return;
+                    zoneOf[n] = mark;
+                    stack.push(n);
+                });
+            }
+            return cells;
+        };
+
+        // Open ground: everything reachable from outside the bed's edge
+        const openSeeds = [];
+        for (let idx = 0; idx < total; idx++) {
+            const x = idx % width;
+            const y = Math.floor(idx / width);
+            const onEdge = (y === 0 && !isBlocked(idx, 'top')) ||
+                (y === height - 1 && !isBlocked(idx, 'bottom')) ||
+                (x === 0 && !isBlocked(idx, 'left')) ||
+                (x === width - 1 && !isBlocked(idx, 'right'));
+            if (onEdge && zoneOf[idx] === -1) {
+                zoneOf[idx] = OPEN;
+                openSeeds.push(idx);
+            }
+        }
+        flood(openSeeds, OPEN);
+
+        const zones = [];
+        for (let idx = 0; idx < total; idx++) {
+            if (zoneOf[idx] !== -1) continue;
+            const id = zones.length;
+            const cells = flood([idx], id).sort((a, b) => a - b);
+            const name = (bed.zoneNames && bed.zoneNames[idx]) || `Bed ${id + 1}`;
+            zones.push({ id, anchor: idx, cells, name });
+        }
+
+        for (let idx = 0; idx < total; idx++) {
+            if (zoneOf[idx] === OPEN) zoneOf[idx] = -1;
+        }
+
+        return { zoneOf, zones };
+    }
+
+    /**
+     * Zones for a live bed by id
+     */
+    function getZones(bedId) {
+        const bed = getBed(bedId);
+        return bed ? computeZones(bed) : { zoneOf: [], zones: [] };
+    }
+
+    /**
+     * Name an outlined zone (keyed by its first cell index)
+     */
+    function setZoneName(bedId, anchor, name) {
+        const bed = getBed(bedId);
+        if (!bed) return;
+        saveHistory();
+        bed.zoneNames = { ...(bed.zoneNames || {}) };
+        if (name) bed.zoneNames[anchor] = name;
+        else delete bed.zoneNames[anchor];
+        emit('bedsChange', state.beds);
+        saveHistory();
     }
 
     // ==========================================
@@ -632,6 +788,7 @@ const State = (() => {
         state.beds = data.beds.map(bed => ({
             ...bed,
             borders: new Set(bed.borders || []),
+            zoneNames: bed.zoneNames || {},
             // Migrate cells: convert legacy single-planting to multi-planting format
             cells: (bed.cells || []).map(cell => {
                 if (!cell) return null;
@@ -697,6 +854,12 @@ const State = (() => {
         setBorder,
         hasBorder,
         applyBordersToRect,
+        eraseBordersInRect,
+
+        // Outlined zones
+        computeZones,
+        getZones,
+        setZoneName,
 
         // Serialization
         serialize,

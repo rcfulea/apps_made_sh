@@ -1152,3 +1152,48 @@
 .journal-entry:hover .btn-delete-entry {
     opacity: 1;
 }
+/* Summary: per outlined bed */
+.zone-row {
+    padding: var(--spacing-xs) 0;
+    border-bottom: 1px solid var(--color-bg-dark);
+}
+
+.zone-row-header {
+    display: flex;
+    align-items: center;
+    gap: var(--spacing-sm);
+}
+
+.zone-meta {
+    flex: 1;
+    font-size: 12px;
+    color: var(--color-text-secondary);
+}
+
+.zone-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.zone-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    padding: 1px 6px;
+    border-radius: 10px;
+    background: var(--color-bg);
+    font-size: 12px;
+}
+
+.zone-chip img {
+    width: 16px;
+    height: 16px;
+}
+
+.zone-empty {
+    font-size: 12px;
+    color: var(--color-text-secondary);
+    font-style: italic;
+}
