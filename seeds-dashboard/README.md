@@ -24,22 +24,11 @@ npm run server
 npm run dev
 ```
 
-### Authentication
-
-The server requires HTTP Basic auth on every request (web UI, API and images) and
-returns 503 if credentials are not configured:
-
-```bash
-cp .env.example .env   # fill AUTH_USER / AUTH_PASSWORD
-```
-
-For local development: `AUTH_USER=... AUTH_PASSWORD=... npm run server`.
-
 ### Docker Deployment
 
 ```bash
 docker-compose up --build
-# Open http://localhost:3000 — the browser will ask for the login
+# Open http://localhost:3000
 ```
 
 ### LLM agent access

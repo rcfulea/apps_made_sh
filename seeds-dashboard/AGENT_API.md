@@ -2,25 +2,24 @@
 
 Give this file to the agent (e.g. as a Hermes skill) together with:
 - `BASE_URL` — where the dashboard runs, e.g. `http://192.168.1.50:3000`
-- `AUTH` — the `AUTH_USER:AUTH_PASSWORD` pair from the server's `.env`
 - `INBOX` — the folder where new plant photos are dropped
 
 The latest version of this guide is always served at `GET $BASE_URL/api/docs` — read it
 before starting a task.
 
-Every request needs HTTP Basic auth: `curl -u "$AUTH" ...`. Without it you get `401`.
+No login is needed (LAN only).
 
 ## Endpoints
 
 | Task | Request |
 |---|---|
-| Read this guide | `curl -u "$AUTH" "$BASE_URL/api/docs"` |
-| Find plants by name | `curl -u "$AUTH" "$BASE_URL/api/plants?q=tomato"` |
-| List all plants | `curl -u "$AUTH" "$BASE_URL/api/plants"` |
-| Get one plant | `curl -u "$AUTH" "$BASE_URL/api/plants/12"` |
-| Upload photo(s) to a plant | `curl -u "$AUTH" -F "images=@/path/photo.jpg" "$BASE_URL/api/plants/12/images"` |
-| Update text fields | `curl -u "$AUTH" -X PUT -H 'Content-Type: application/json' -d '{"description":"..."}' "$BASE_URL/api/plants/12"` |
-| Create a plant | `curl -u "$AUTH" -X POST -H 'Content-Type: application/json' -d '{"name":"Basil Genovese","type":["Herb"]}' "$BASE_URL/api/plants"` |
+| Read this guide | `curl "$BASE_URL/api/docs"` |
+| Find plants by name | `curl "$BASE_URL/api/plants?q=tomato"` |
+| List all plants | `curl "$BASE_URL/api/plants"` |
+| Get one plant | `curl "$BASE_URL/api/plants/12"` |
+| Upload photo(s) to a plant | `curl -F "images=@/path/photo.jpg" "$BASE_URL/api/plants/12/images"` |
+| Update text fields | `curl -X PUT -H 'Content-Type: application/json' -d '{"description":"..."}' "$BASE_URL/api/plants/12"` |
+| Create a plant | `curl -X POST -H 'Content-Type: application/json' -d '{"name":"Basil Genovese","type":["Herb"]}' "$BASE_URL/api/plants"` |
 
 Uploads: jpg/jpeg/png/gif/webp, max 10 MB each, up to 10 per request (repeat `-F "images=@..."`).
 

@@ -13,9 +13,6 @@ services:
     environment:
       - NODE_ENV=production
       - PORT=3000
-      # Required: the app returns 503 on every request if these are unset (see .env.example)
-      - AUTH_USER=${AUTH_USER}
-      - AUTH_PASSWORD=${AUTH_PASSWORD}
 
 volumes:
   seeds-data:

@@ -3,37 +3,10 @@ const multer = require('multer');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
-const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
-
-// HTTP Basic auth for everything (UI, API, images). Fails closed if creds are unset.
-const AUTH_USER = process.env.AUTH_USER || '';
-const AUTH_PASSWORD = process.env.AUTH_PASSWORD || '';
-
-function safeEqual(a, b) {
-    const ha = crypto.createHash('sha256').update(a).digest();
-    const hb = crypto.createHash('sha256').update(b).digest();
-    return crypto.timingSafeEqual(ha, hb);
-}
-
-app.use((req, res, next) => {
-    if (!AUTH_USER || !AUTH_PASSWORD) {
-        return res.status(503).json({ error: 'AUTH_USER/AUTH_PASSWORD not set on the server' });
-    }
-    const [scheme, encoded] = (req.headers.authorization || '').split(' ');
-    if (scheme === 'Basic' && encoded) {
-        const decoded = Buffer.from(encoded, 'base64').toString();
-        const sep = decoded.indexOf(':');
-        if (sep !== -1 && safeEqual(decoded.slice(0, sep), AUTH_USER) && safeEqual(decoded.slice(sep + 1), AUTH_PASSWORD)) {
-            return next();
-        }
-    }
-    res.set('WWW-Authenticate', 'Basic realm="Seeds Dashboard"');
-    res.status(401).json({ error: 'Authentication required' });
-});
 
 // Middleware
 app.use(cors());
