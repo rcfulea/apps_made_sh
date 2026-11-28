@@ -29,6 +29,7 @@ RUN npm ci --only=production
 # Copy server and built assets
 COPY --from=builder /app/dist ./dist
 COPY --from=builder /app/server.cjs ./
+COPY --from=builder /app/AGENT_API.md ./
 COPY --from=builder /app/public/images ./public/images
 
 # Create data and uploads directories

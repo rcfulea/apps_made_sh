@@ -6,3 +6,4 @@ README.md
 .env*
 dist
 *.md
+!AGENT_API.md

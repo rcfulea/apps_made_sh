@@ -3,10 +3,37 @@ const multer = require('multer');
 const cors = require('cors');
 const path = require('path');
 const fs = require('fs');
+const crypto = require('crypto');
 const { v4: uuidv4 } = require('uuid');
 
 const app = express();
 const PORT = process.env.PORT || 3000;
+
+// HTTP Basic auth for everything (UI, API, images). Fails closed if creds are unset.
+const AUTH_USER = process.env.AUTH_USER || '';
+const AUTH_PASSWORD = process.env.AUTH_PASSWORD || '';
+
+function safeEqual(a, b) {
+    const ha = crypto.createHash('sha256').update(a).digest();
+    const hb = crypto.createHash('sha256').update(b).digest();
+    return crypto.timingSafeEqual(ha, hb);
+}
+
+app.use((req, res, next) => {
+    if (!AUTH_USER || !AUTH_PASSWORD) {
+        return res.status(503).json({ error: 'AUTH_USER/AUTH_PASSWORD not set on the server' });
+    }
+    const [scheme, encoded] = (req.headers.authorization || '').split(' ');
+    if (scheme === 'Basic' && encoded) {
+        const decoded = Buffer.from(encoded, 'base64').toString();
+        const sep = decoded.indexOf(':');
+        if (sep !== -1 && safeEqual(decoded.slice(0, sep), AUTH_USER) && safeEqual(decoded.slice(sep + 1), AUTH_PASSWORD)) {
+            return next();
+        }
+    }
+    res.set('WWW-Authenticate', 'Basic realm="Seeds Dashboard"');
+    res.status(401).json({ error: 'Authentication required' });
+});
 
 // Middleware
 app.use(cors());
@@ -47,6 +74,45 @@ const upload = multer({
     }
 });
 
+// Plant field validation
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June',
+    'July', 'August', 'September', 'October', 'November', 'December'];
+const PLANT_TYPES = ['Vegetable', 'Flowers', 'Herb', 'Perennial', 'Annual'];
+const BOOL_FIELDS = ['thisYear', 'edible', 'indoorSeed', 'outdoorSeed', 'goodForPollinators', 'archived'];
+const STRING_FIELDS = ['name', 'description', 'location', 'dateSown', 'plantingOutInstruction',
+    'sowingInstructions', 'pruningInstructions', 'preferences', 'careInstructions',
+    'commonProblems', 'linkToWebsite'];
+const MONTH_FIELDS = ['sowingMonth', 'plantingOutMonth', 'pruningMonth', 'harvestMonth', 'flowering'];
+const STRING_ARRAY_FIELDS = ['images', 'soilPreference'];
+
+// Returns a list of error messages; empty means the body is valid. `id` is allowed but ignored.
+function validatePlantFields(body) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return ['Body must be a JSON object'];
+    const errors = [];
+    const isStringArray = v => Array.isArray(v) && v.every(x => typeof x === 'string');
+    for (const [key, value] of Object.entries(body)) {
+        if (key === 'id') continue;
+        if (BOOL_FIELDS.includes(key)) {
+            if (typeof value !== 'boolean') errors.push(`${key} must be true or false`);
+        } else if (STRING_FIELDS.includes(key)) {
+            if (typeof value !== 'string') errors.push(`${key} must be a string`);
+        } else if (MONTH_FIELDS.includes(key)) {
+            if (!isStringArray(value) || !value.every(m => MONTHS.includes(m))) {
+                errors.push(`${key} must be an array of month names: ${MONTHS.join(', ')}`);
+            }
+        } else if (key === 'type') {
+            if (!isStringArray(value) || !value.every(t => PLANT_TYPES.includes(t))) {
+                errors.push(`type must be an array of: ${PLANT_TYPES.join(', ')}`);
+            }
+        } else if (STRING_ARRAY_FIELDS.includes(key)) {
+            if (!isStringArray(value)) errors.push(`${key} must be an array of strings`);
+        } else {
+            errors.push(`Unknown field: ${key}`);
+        }
+    }
+    return errors;
+}
+
 // Helper functions
 function loadPlants() {
     if (!fs.existsSync(PLANTS_FILE)) {
@@ -62,10 +128,19 @@ function savePlants(plants) {
 
 // API Routes
 
-// GET all plants
+// GET agent documentation (endpoints, field rules, workflows) as markdown
+app.get('/api/docs', (req, res) => {
+    res.type('text/markdown').sendFile(path.join(__dirname, 'AGENT_API.md'));
+});
+
+// GET all plants (optional ?q= filters by case-insensitive name match)
 app.get('/api/plants', (req, res) => {
     try {
-        const plants = loadPlants();
+        let plants = loadPlants();
+        if (typeof req.query.q === 'string' && req.query.q.trim()) {
+            const q = req.query.q.trim().toLowerCase();
+            plants = plants.filter(p => p.name.toLowerCase().includes(q));
+        }
         res.json(plants);
     } catch (error) {
         res.status(500).json({ error: 'Failed to load plants' });
@@ -89,6 +164,10 @@ app.get('/api/plants/:id', (req, res) => {
 // POST new plant
 app.post('/api/plants', (req, res) => {
     try {
+        const errors = validatePlantFields(req.body);
+        if (!req.body?.name?.trim()) errors.push('name is required');
+        if (errors.length) return res.status(400).json({ error: 'Invalid plant', details: errors });
+
         const plants = loadPlants();
         const newId = plants.length > 0 ? Math.max(...plants.map(p => p.id)) + 1 : 1;
 
@@ -134,6 +213,9 @@ app.post('/api/plants', (req, res) => {
 // PUT update plant
 app.put('/api/plants/:id', (req, res) => {
     try {
+        const errors = validatePlantFields(req.body);
+        if (errors.length) return res.status(400).json({ error: 'Invalid plant', details: errors });
+
         const plants = loadPlants();
         const index = plants.findIndex(p => p.id === parseInt(req.params.id));
 
