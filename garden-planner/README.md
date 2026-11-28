@@ -17,6 +17,7 @@ A beautiful, web-based garden planning application with drag-and-drop planting, 
 - **Season view** (📅 Season): Gantt-style timeline of every planting, grouped by outlined bed
 - **Print** (🖨️): the garden grid with plant names, the season view, or the task list
 - **Autosave**: changes are saved automatically; if the garden was changed elsewhere (e.g. by an agent) you are asked before anything is overwritten
+- **Harvest log** (🧺, or `/harvest` on your phone): tap the vegetable, pick or type the variety, enter grams or kg (and optionally how many), save — repeat for the next item. Totals per vegetable and variety, by month, compared with last year, and CSV export. Add the page to your phone's home screen for one-tap access
 - **Agent API**: token-based REST API for a local LLM agent, documented at `/api/docs` ([AGENT_API.md](AGENT_API.md))
 - **Save/Load Plans**: Multiple named garden plans per user
 - **Multi-User Support**: User accounts with password authentication

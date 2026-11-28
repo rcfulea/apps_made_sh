@@ -90,6 +90,24 @@ Season view: one row per plant per location with `inGround`, `sowIndoors` and `h
 ### `GET /api/v1/plans` and `GET /api/v1/plans/{name}`
 Saved plan names, and one saved plan in the same shape as `/api/v1/garden`.
 
+### `GET /api/v1/harvests?year=2026&plantId=courgette&limit=100`
+Harvest records, newest first (all filters optional):
+```json
+{ "harvests": [{ "id": "m3x…", "date": "2026-08-14", "plantId": "courgette", "plant": "Courgette",
+                 "variety": "Defender", "weightG": 450, "count": 3, "note": "" }] }
+```
+`weightG` is grams (null if only a count was logged).
+
+### `GET /api/v1/harvests/summary?year=2026`
+Totals per vegetable and variety (default: current year; `year=all` for everything):
+```json
+{ "year": "2026", "totalG": 18450, "byMonthG": [0,0,0,0,0,1200,5400,8100,3750,0,0,0],
+  "plants": [{ "plantId": "courgette", "plant": "Courgette", "totalG": 6200, "count": 14, "pickings": 9,
+               "first": "2026-07-02", "last": "2026-09-20", "byMonthG": [0,0,0,0,0,0,2100,3000,1100,0,0,0],
+               "varieties": [{ "variety": "Defender", "totalG": 6200, "count": 14, "pickings": 9,
+                               "first": "2026-07-02", "last": "2026-09-20" }] }] }
+```
+
 ### `GET /api/v1/journal?category=harvest&limit=20`
 Garden journal entries, newest first. Categories: `general`, `observation`, `planting`,
 `harvest`, `pest`, `weather`, `task`, `amendment`.
@@ -118,16 +136,30 @@ Response: `{ "success": true, "area": "...", "plant": "...", "months": [...], "c
 ```
 Removes that plant from the cell (omit `plantId` to clear the cell). Response: `{ "success": true, "removed": 1 }`.
 
+### `POST /api/v1/harvests`
+Log a harvest (preferred over `/journal` for weights — it shows up in the harvest totals per variety):
+```json
+{ "plantId": "tomato-roma", "variety": "San Marzano", "weight": 1.8, "unit": "kg", "count": 22,
+  "date": "2026-08-14", "note": "first big picking" }
+```
+- `plantId` required (find it with `GET /api/v1/plants?q=tomato`); `variety` optional free text —
+  reuse the exact spelling from earlier harvests or the garden plan so totals group correctly.
+- `weight` with `unit` `"g"` (default) or `"kg"`; `count` optional. At least one of weight, count or note.
+- `date` defaults to today (`YYYY-MM-DD`).
+
+Response: `{ "success": true, "entry": { ... "weightG": 1800 ... } }`
+
 ### `POST /api/v1/journal`
 ```json
 { "title": "Courgettes", "content": "Picked 6 courgettes from Bed 2", "category": "harvest",
   "date": "2026-08-14", "value": 1.8, "valueUnit": "kg" }
 ```
-`content` is required; `date` defaults to today (`YYYY-MM-DD`). `value`/`valueUnit` feed the harvest totals.
+`content` is required; `date` defaults to today (`YYYY-MM-DD`). For harvest weights use `POST /api/v1/harvests` instead.
 
 ## Typical agent flows
 
 - *"What should I do in the garden this month?"* → `GET /api/v1/tasks`
 - *"What's in the tomato bed?"* → `GET /api/v1/garden`, filter plantings by `bed`
 - *"Plant 4 lettuces in bed 2"* → `GET /api/v1/plants?q=lettuce` for the id → `POST /api/v1/plantings` with `bed` and `count`
-- *"I harvested 2 kg of potatoes"* → `POST /api/v1/journal` with `category: "harvest"`, `value: 2`, `valueUnit: "kg"`
+- *"I harvested 2 kg of Charlotte potatoes"* → `GET /api/v1/plants?q=potato` → `POST /api/v1/harvests` with `plantId`, `variety: "Charlotte"`, `weight: 2`, `unit: "kg"`
+- *"How much have the courgettes produced this year?"* → `GET /api/v1/harvests/summary`

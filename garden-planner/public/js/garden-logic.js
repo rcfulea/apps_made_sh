@@ -443,6 +443,129 @@
             a.location.localeCompare(b.location) || (a.months[0] ?? 0) - (b.months[0] ?? 0) || a.label.localeCompare(b.label));
     }
 
+    // ==========================================
+    // Harvests (journal entries with category "harvest")
+    // ==========================================
+
+    const UNIT_GRAMS = { g: 1, kg: 1000, lb: 453.592 };
+
+    /**
+     * Weight of a harvest entry in grams: weightG, or legacy value + valueUnit
+     */
+    function harvestGrams(entry) {
+        if (typeof entry.weightG === 'number' && entry.weightG >= 0) return entry.weightG;
+        const factor = UNIT_GRAMS[entry.valueUnit];
+        return factor && typeof entry.value === 'number' ? entry.value * factor : null;
+    }
+
+    /**
+     * Which plant a harvest entry is for: its plantId, or (older entries) the
+     * plant whose name best matches the title. Returns a plant or null.
+     */
+    function harvestPlant(entry, plants) {
+        if (entry.plantId) return (plants || []).find(p => p.id === entry.plantId) || null;
+        const titleWords = new Set(words(entry.title));
+        let best = null;
+        let bestScore = 0;
+        (plants || []).forEach(p => {
+            const w = words(p.label);
+            if (w.length && w.every(x => titleWords.has(x)) && w.length > bestScore) {
+                best = p;
+                bestScore = w.length;
+            }
+        });
+        return best;
+    }
+
+    /**
+     * Harvest totals for a year ('' or null = all years):
+     * per vegetable, per variety, per month. Weights in grams.
+     */
+    function summarizeHarvests(entries, plants, year) {
+        const byPlant = new Map();
+        const monthTotals = new Array(12).fill(0);
+        let totalG = 0;
+
+        (entries || []).forEach(e => {
+            if (e.category !== 'harvest') return;
+            if (year && !(e.date || '').startsWith(String(year))) return;
+            const grams = harvestGrams(e);
+            const count = typeof e.count === 'number' ? e.count : (e.valueUnit === 'count' && typeof e.value === 'number' ? e.value : 0);
+            if (grams === null && !count) return;
+
+            const plant = harvestPlant(e, plants);
+            const key = plant ? plant.id : `title:${(e.title || '(untitled)').toLowerCase()}`;
+            if (!byPlant.has(key)) {
+                byPlant.set(key, {
+                    plantId: plant ? plant.id : null,
+                    label: plant ? plant.label : (e.title || '(untitled)'),
+                    icon: plant ? (plant.file || plant.id + '.svg') : null,
+                    totalG: 0, count: 0, pickings: 0, first: null, last: null,
+                    byMonth: new Array(12).fill(0),
+                    varieties: new Map(),
+                });
+            }
+            const row = byPlant.get(key);
+            const varietyName = (e.variety || '').trim();
+            const vKey = varietyName.toLowerCase();
+            if (!row.varieties.has(vKey)) row.varieties.set(vKey, { variety: varietyName, totalG: 0, count: 0, pickings: 0, first: null, last: null });
+            const v = row.varieties.get(vKey);
+            const month = e.date ? parseInt(e.date.slice(5, 7)) - 1 : -1;
+
+            [row, v].forEach(r => {
+                r.totalG += grams || 0;
+                r.count += count;
+                r.pickings++;
+                if (e.date && (!r.first || e.date < r.first)) r.first = e.date;
+                if (e.date && (!r.last || e.date > r.last)) r.last = e.date;
+            });
+            if (month >= 0 && month < 12) {
+                row.byMonth[month] += grams || 0;
+                monthTotals[month] += grams || 0;
+            }
+            totalG += grams || 0;
+        });
+
+        const plantsOut = Array.from(byPlant.values()).map(r => ({
+            ...r,
+            varieties: Array.from(r.varieties.values()).sort((a, b) => b.totalG - a.totalG),
+        })).sort((a, b) => b.totalG - a.totalG || a.label.localeCompare(b.label));
+
+        return { year: year || null, totalG, monthTotals, plants: plantsOut };
+    }
+
+    /**
+     * CSV of harvest entries (newest first) for a year ('' = all)
+     */
+    function harvestsToCsv(entries, plants, year) {
+        const cell = (v) => {
+            const str = v === null || v === undefined ? '' : String(v);
+            const safe = /^[=+\-@]/.test(str) ? `'${str}` : str; // stop spreadsheet formula injection
+            return /[",\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+        };
+        const rows = [['date', 'vegetable', 'variety', 'weight_g', 'weight_kg', 'count', 'notes']];
+        (entries || []).filter(e => e.category === 'harvest' && (!year || (e.date || '').startsWith(String(year))))
+            .sort((a, b) => (b.date || '').localeCompare(a.date || ''))
+            .forEach(e => {
+                const plant = harvestPlant(e, plants);
+                const grams = harvestGrams(e);
+                rows.push([e.date, plant ? plant.label : e.title, e.variety || '',
+                    grams === null ? '' : Math.round(grams * 10) / 10,
+                    grams === null ? '' : Math.round(grams) / 1000,
+                    e.count ?? '', e.content || '']);
+            });
+        return rows.map(r => r.map(cell).join(',')).join('\n') + '\n';
+    }
+
+    /**
+     * "450 g" / "1.25 kg"
+     */
+    function formatWeight(grams) {
+        if (grams === null || grams === undefined) return '';
+        if (grams < 1000) return `${Math.round(grams)} g`;
+        return `${+(grams / 1000).toFixed(2)} kg`;
+    }
+
     return {
         MONTH_NAMES,
         ALL_MONTHS,
@@ -463,5 +586,10 @@
         listPlantings,
         buildTasks,
         buildTimeline,
+        harvestGrams,
+        harvestPlant,
+        summarizeHarvests,
+        formatWeight,
+        harvestsToCsv,
     };
 });

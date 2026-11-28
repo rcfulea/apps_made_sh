@@ -1295,3 +1295,69 @@
     font-family: monospace;
     margin-top: 4px;
 }
+
+/* Journal: harvest totals */
+.harvest-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 13px;
+}
+
+.harvest-table th {
+    text-align: left;
+    padding: 6px 8px;
+    background: #f5f5f5;
+    font-size: 12px;
+}
+
+.harvest-table td {
+    padding: 5px 8px;
+    border-bottom: 1px solid #eee;
+    vertical-align: middle;
+}
+
+.harvest-table th.m,
+.harvest-table td.m {
+    width: 18px;
+    padding: 4px 1px;
+    text-align: center;
+}
+
+.harvest-table td.m span {
+    display: block;
+    height: 14px;
+    border-radius: 3px;
+    background: #ef6c00;
+}
+
+.harvest-plant td {
+    border-top: 1px solid #ddd;
+}
+
+.harvest-plant img {
+    width: 20px;
+    height: 20px;
+    vertical-align: middle;
+    margin-right: 6px;
+}
+
+.harvest-plant small {
+    color: #888;
+}
+
+.harvest-variety td {
+    color: var(--color-text-secondary);
+    border-bottom: 1px dashed #eee;
+}
+
+.harvest-variety td:first-child {
+    padding-left: 34px;
+}
+
+.journal-harvest-hint {
+    margin-bottom: 8px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    background: #fff3e0;
+    font-size: 13px;
+}

@@ -114,6 +114,7 @@
                         <button id="btn-stats" class="btn btn-secondary">📊 Stats</button>
                         <button id="btn-rotation" class="btn btn-secondary">🔄 Rotation</button>
                         <button id="btn-journal" class="btn btn-secondary">📓 Journal</button>
+                        <a id="btn-harvest" class="btn btn-secondary" href="/harvest" target="_blank" rel="noopener" title="Log harvest weights (phone-friendly)">🧺 Harvest</a>
                         <button id="btn-tasks" class="btn btn-secondary" title="What to sow, plant and harvest each month">✅ Tasks</button>
                         <button id="toggle-season" class="toggle-btn" title="Season timeline of every planting">📅 Season</button>
                         <button id="btn-print" class="btn btn-secondary" title="Print the current view">🖨️ Print</button>
@@ -399,6 +400,7 @@
             </div>
             <div class="modal-footer">
                 <button id="btn-clear-cell" class="btn btn-danger">Clear All</button>
+                <a id="btn-log-harvest" class="btn btn-secondary" href="/harvest" target="_blank" rel="noopener">🧺 Log harvest</a>
                 <button class="btn btn-secondary modal-close">Done</button>
             </div>
         </div>
@@ -531,6 +533,9 @@
                             </select>
                         </div>
                         <input type="text" id="journal-title" placeholder="Plant / entry title" style="width:100%;box-sizing:border-box;margin-bottom:8px;">
+                        <div id="journal-harvest-hint" class="journal-harvest-hint" style="display:none;">
+                            For weights per vegetable and variety use the <a href="/harvest" target="_blank" rel="noopener">🧺 Harvest log</a> (works on your phone).
+                        </div>
                         <div id="journal-value-row" style="display:none;gap:8px;margin-bottom:8px;align-items:center;">
                             <input type="number" id="journal-value" placeholder="Amount" step="0.1" min="0" style="width:90px;">
                             <select id="journal-value-unit">
@@ -545,6 +550,7 @@
                         <textarea id="journal-content" rows="3" placeholder="Notes..."></textarea>
                         <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
                             <button id="btn-add-journal" class="btn btn-primary">Add Entry</button>
+                            <button type="button" id="btn-cancel-journal-edit" class="btn btn-secondary" style="display:none;">Cancel edit</button>
                             <input type="file" id="journal-photo-input" accept="image/*" style="display:none;">
                             <button type="button" id="btn-journal-photo" class="btn btn-secondary">📷 Photo</button>
                             <span id="journal-photo-name" style="font-size:12px;color:#666;"></span>
@@ -561,6 +567,7 @@
                     <div style="display:flex;align-items:center;gap:8px;margin-bottom:16px;">
                         <label style="font-weight:500;">Year:</label>
                         <select id="totals-year" class="form-control" style="width:auto;"></select>
+                        <button id="btn-totals-csv" class="btn btn-secondary" style="margin-left:auto;">⬇ Harvest CSV</button>
                     </div>
                     <div id="totals-content"></div>
                 </div>

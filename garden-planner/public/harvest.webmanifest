@@ -1,0 +1,12 @@
+{
+  "name": "Harvest log",
+  "short_name": "Harvest",
+  "start_url": "/harvest",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#f3f5f0",
+  "theme_color": "#2e7d32",
+  "icons": [
+    { "src": "/harvest-icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

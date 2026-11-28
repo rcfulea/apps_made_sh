@@ -201,6 +201,10 @@ const API = (() => {
         return request(`/tokens/${encodeURIComponent(id)}`, { method: 'DELETE' });
     }
 
+    async function updateJournalEntry(entryId, data) {
+        return request(`/journal/${encodeURIComponent(entryId)}`, { method: 'PUT', body: data });
+    }
+
     async function deleteJournalEntry(entryId) {
         return request(`/journal/${encodeURIComponent(entryId)}`, {
             method: 'DELETE',
@@ -237,6 +241,7 @@ const API = (() => {
         getJournal,
         addJournalEntry,
         deleteJournalEntry,
+        updateJournalEntry,
         uploadJournalPhoto,
 
         getSettings,

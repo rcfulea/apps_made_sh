@@ -265,9 +265,61 @@ async function handle(ctx) {
             return true;
         }
 
+        if (route === '/harvests' && method === 'POST') {
+            const body = await parseBody();
+            const plant = plants.find(p => p.id === body.plantId);
+            if (!plant) throw new ApiError(`No plant with id "${body.plantId}". Use GET /api/v1/plants?q=... to find ids`, 404);
+            const unit = body.unit || 'g';
+            if (!['g', 'kg'].includes(unit)) throw new ApiError('unit must be "g" or "kg"');
+            const weight = body.weight === undefined || body.weight === null ? null : Number(body.weight);
+            if (weight !== null && !(weight >= 0)) throw new ApiError('weight must be a positive number');
+            const all = ctx.loadJournal();
+            const entry = ctx.newJournalEntry({
+                category: 'harvest', plantId: plant.id, variety: body.variety || '',
+                weightG: weight === null ? null : Math.round(weight * (unit === 'kg' ? 1000 : 1) * 10) / 10,
+                count: body.count ?? null, date: body.date, content: body.note || '',
+            });
+            all[ctx.session.username] = [entry].concat(all[ctx.session.username] || []);
+            ctx.saveJournal(all);
+            sendJSON({ success: true, entry }, 201);
+            return true;
+        }
+
+        if (route === '/harvests' && method === 'GET') {
+            const year = url.searchParams.get('year');
+            const plantId = url.searchParams.get('plantId');
+            const limit = Math.min(parseInt(url.searchParams.get('limit')) || 100, 1000);
+            const entries = (ctx.loadJournal()[ctx.session.username] || [])
+                .filter(e => e.category === 'harvest' && (!year || (e.date || '').startsWith(year)))
+                .map(e => {
+                    const plant = GardenLogic.harvestPlant(e, plants);
+                    return { id: e.id, date: e.date, plantId: plant ? plant.id : null, plant: plant ? plant.label : e.title,
+                        variety: e.variety || '', weightG: GardenLogic.harvestGrams(e), count: e.count ?? null, note: e.content || '' };
+                })
+                .filter(e => !plantId || e.plantId === plantId)
+                .slice(0, limit);
+            sendJSON({ harvests: entries });
+            return true;
+        }
+
+        if (route === '/harvests/summary' && method === 'GET') {
+            const year = url.searchParams.get('year') || String(new Date().getFullYear());
+            const summary = GardenLogic.summarizeHarvests(ctx.loadJournal()[ctx.session.username] || [], plants, year === 'all' ? null : year);
+            sendJSON({
+                year: summary.year || 'all',
+                totalG: Math.round(summary.totalG),
+                byMonthG: summary.monthTotals.map(Math.round),
+                plants: summary.plants.map(p => ({
+                    plantId: p.plantId, plant: p.label, totalG: Math.round(p.totalG), count: p.count, pickings: p.pickings,
+                    first: p.first, last: p.last, byMonthG: p.byMonth.map(Math.round),
+                    varieties: p.varieties.map(v => ({ variety: v.variety, totalG: Math.round(v.totalG), count: v.count, pickings: v.pickings, first: v.first, last: v.last })),
+                })),
+            });
+            return true;
+        }
+
         if (route === '/journal' && method === 'POST') {
             const body = await parseBody();
-            if (!body.content) throw new ApiError('content is required');
             const all = ctx.loadJournal();
             const entry = ctx.newJournalEntry({ ...body, photo: null });
             all[ctx.session.username] = [entry].concat(all[ctx.session.username] || []);

@@ -262,6 +262,7 @@ const MIME_TYPES = {
     '.jpg': 'image/jpeg',
     '.jpeg': 'image/jpeg',
     '.webp': 'image/webp',
+    '.webmanifest': 'application/manifest+json',
     '.gif': 'image/gif',
     '.md': 'text/markdown; charset=utf-8',
     '.ico': 'image/x-icon',
@@ -274,9 +275,11 @@ const MIME_TYPES = {
 function serveStatic(req, res) {
     let urlPath = req.url.split('?')[0];
 
-    // Default to index.html
+    // Default to index.html; /harvest is the phone harvest logger
     if (urlPath === '/') {
         urlPath = '/index.html';
+    } else if (urlPath === '/harvest' || urlPath === '/harvest/') {
+        urlPath = '/harvest.html';
     }
 
     try {
@@ -341,17 +344,48 @@ function serveStatic(req, res) {
 const SAFE_PHOTO_PATH = /^\/uploads\/journal\/[A-Za-z0-9._-]+$/;
 const JOURNAL_CATEGORIES = ['general', 'observation', 'planting', 'harvest', 'pest', 'weather', 'task', 'amendment'];
 
-function newJournalEntry({ title, content, category, date, value, valueUnit, photo }) {
-    return {
-        id: Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'),
-        date: /^\d{4}-\d{2}-\d{2}$/.test(date || '') ? date : new Date().toISOString().split('T')[0],
-        title: String(title || ''),
-        content: String(content),
-        category: JOURNAL_CATEGORIES.includes(category) ? category : 'general',
-        value: value != null && value !== '' && !isNaN(parseFloat(value)) ? parseFloat(value) : null,
-        valueUnit: String(valueUnit || ''),
-        photo: photo && SAFE_PHOTO_PATH.test(photo) ? photo : null,
+/**
+ * Build a journal entry from request data, on top of an existing entry when
+ * editing. Harvest entries carry plantId / variety / weightG (grams) / count
+ * and don't need notes. Throws { status: 400 } on invalid input.
+ */
+function newJournalEntry(body, existing = null) {
+    const merged = { ...(existing || {}), ...body };
+    const bad = (message) => { throw Object.assign(new Error(message), { status: 400 }); };
+    const num = (v) => (v === null || v === undefined || v === '') ? null : Number(v);
+
+    const category = JOURNAL_CATEGORIES.includes(merged.category) ? merged.category : 'general';
+    const entry = {
+        id: existing ? existing.id : Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex'),
+        date: /^\d{4}-\d{2}-\d{2}$/.test(merged.date || '') ? merged.date : new Date().toISOString().split('T')[0],
+        title: String(merged.title || ''),
+        content: String(merged.content || ''),
+        category,
+        value: num(merged.value) !== null && !isNaN(num(merged.value)) ? num(merged.value) : null,
+        valueUnit: String(merged.valueUnit || ''),
+        photo: merged.photo && SAFE_PHOTO_PATH.test(merged.photo) ? merged.photo : null,
     };
+
+    if (category === 'harvest') {
+        const weightG = num(merged.weightG);
+        const count = num(merged.count);
+        if (weightG !== null && !(weightG >= 0 && weightG <= 1e6)) bad('weightG must be grams between 0 and 1,000,000');
+        if (count !== null && !(Number.isInteger(count) && count >= 0 && count <= 100000)) bad('count must be a whole number');
+        let plant = null;
+        if (merged.plantId) {
+            plant = (plants.plants || []).find(p => p.id === merged.plantId);
+            if (!plant) bad(`Unknown plantId "${merged.plantId}"`);
+        }
+        entry.plantId = plant ? plant.id : null;
+        entry.variety = String(merged.variety || '').trim().slice(0, 80);
+        entry.weightG = weightG;
+        entry.count = count;
+        if (!entry.title && plant) entry.title = plant.label + (entry.variety ? ` (${entry.variety})` : '');
+        if (!weightG && !count && !entry.value && !entry.content) bad('A harvest needs a weight, a count or a note');
+    } else if (!entry.content) {
+        bad('Content is required');
+    }
+    return entry;
 }
 
 // ==========================================
@@ -850,7 +884,6 @@ function handleAPI(req, res) {
 
             if (pathname === '/api/journal' && method === 'POST') {
                 const body = await parseBody();
-                if (!body.content) return sendError('Content is required', 400);
                 if (body.photo && !SAFE_PHOTO_PATH.test(body.photo)) return sendError('Invalid photo path', 400);
 
                 const allJournals = loadJSON(JOURNAL_FILE, {});
@@ -859,6 +892,28 @@ function handleAPI(req, res) {
                 const entry = newJournalEntry(body);
 
                 allJournals[session.username].unshift(entry);
+                saveJSON(JOURNAL_FILE, allJournals);
+                return sendJSON({ success: true, entry });
+            }
+
+            if (pathname.startsWith('/api/journal/') && method === 'PUT') {
+                const entryId = decodeURIComponent(pathname.split('/api/journal/')[1]);
+                const body = await parseBody();
+                if (body.photo && !SAFE_PHOTO_PATH.test(body.photo)) return sendError('Invalid photo path', 400);
+
+                const allJournals = loadJSON(JOURNAL_FILE, {});
+                const userEntries = allJournals[session.username] || [];
+                const index = userEntries.findIndex(e => e.id === entryId);
+                if (index === -1) return sendError('Entry not found', 404);
+
+                const old = userEntries[index];
+                const entry = newJournalEntry(body, old);
+                // Replaced or removed photo: delete the old file
+                if (old.photo && old.photo !== entry.photo && SAFE_PHOTO_PATH.test(old.photo)) {
+                    try { fs.unlinkSync(path.join(PUBLIC_DIR, old.photo)); } catch {}
+                }
+                userEntries[index] = entry;
+                allJournals[session.username] = userEntries;
                 saveJSON(JOURNAL_FILE, allJournals);
                 return sendJSON({ success: true, entry });
             }

@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+    <meta name="theme-color" content="#2e7d32">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-title" content="Harvest">
+    <title>Harvest log</title>
+    <link rel="manifest" href="/harvest.webmanifest">
+    <link rel="icon" href="/harvest-icon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/styles/harvest.css">
+</head>
+
+<body>
+    <header class="hv-header">
+        <h1>🧺 Harvest</h1>
+        <nav>
+            <button class="hv-tab active" data-tab="log">Log</button>
+            <button class="hv-tab" data-tab="totals">Totals</button>
+            <a href="/" class="hv-link" title="Open the garden planner">Planner</a>
+        </nav>
+    </header>
+
+    <!-- Login (shown when not signed in) -->
+    <section id="hv-login" class="hv-card hidden">
+        <h2>Sign in</h2>
+        <form id="hv-login-form">
+            <input type="text" id="hv-username" placeholder="Username" autocomplete="username" required>
+            <input type="password" id="hv-password" placeholder="Password" autocomplete="current-password" required>
+            <button type="submit" class="hv-primary">Sign in</button>
+            <p id="hv-login-error" class="hv-error"></p>
+        </form>
+    </section>
+
+    <main id="hv-app" class="hidden">
+        <!-- Log tab -->
+        <section id="hv-tab-log">
+            <div class="hv-date-row">
+                <button id="hv-date-prev" class="hv-icon-btn" aria-label="Previous day">‹</button>
+                <input type="date" id="hv-date">
+                <button id="hv-date-next" class="hv-icon-btn" aria-label="Next day">›</button>
+            </div>
+
+            <div class="hv-card">
+                <div class="hv-step-title">
+                    <span>Vegetable</span>
+                    <button id="hv-plant-clear" class="hv-text-btn hidden">Change</button>
+                </div>
+                <div id="hv-plant-chosen" class="hv-chosen hidden"></div>
+                <div id="hv-plant-picker">
+                    <input type="search" id="hv-plant-search" placeholder="Search vegetables…" autocomplete="off">
+                    <div id="hv-plant-chips" class="hv-chips"></div>
+                </div>
+            </div>
+
+            <div id="hv-variety-card" class="hv-card hidden">
+                <div class="hv-step-title"><span>Variety</span><small>optional</small></div>
+                <div id="hv-variety-chips" class="hv-chips"></div>
+                <input type="text" id="hv-variety" placeholder="Variety name" autocomplete="off" maxlength="80">
+            </div>
+
+            <div class="hv-card">
+                <div class="hv-step-title"><span>Weight</span></div>
+                <div class="hv-weight-row">
+                    <input type="text" id="hv-weight" inputmode="decimal" placeholder="0" autocomplete="off">
+                    <div class="hv-unit-toggle" role="group" aria-label="Unit">
+                        <button data-unit="g" class="active">g</button>
+                        <button data-unit="kg">kg</button>
+                    </div>
+                </div>
+                <div class="hv-count-row">
+                    <span>How many <small>(optional)</small></span>
+                    <div class="hv-stepper">
+                        <button id="hv-count-minus" aria-label="Fewer">−</button>
+                        <input type="text" id="hv-count" inputmode="numeric" placeholder="–" autocomplete="off">
+                        <button id="hv-count-plus" aria-label="More">+</button>
+                    </div>
+                </div>
+                <details class="hv-extra">
+                    <summary>Note or photo</summary>
+                    <textarea id="hv-note" rows="2" placeholder="e.g. first ripe ones, some slug damage"></textarea>
+                    <input type="file" id="hv-photo-input" accept="image/*" capture="environment" hidden>
+                    <button id="hv-photo-btn" class="hv-secondary">📷 Add photo</button>
+                    <img id="hv-photo-preview" class="hidden" alt="Harvest photo">
+                </details>
+            </div>
+
+            <div class="hv-save-bar">
+                <button id="hv-cancel-edit" class="hv-secondary hidden">Cancel</button>
+                <button id="hv-save" class="hv-primary">Save harvest</button>
+            </div>
+
+            <div class="hv-card">
+                <div class="hv-step-title"><span id="hv-day-title">Logged today</span><strong id="hv-day-total"></strong></div>
+                <div id="hv-day-list"></div>
+            </div>
+        </section>
+
+        <!-- Totals tab -->
+        <section id="hv-tab-totals" class="hidden">
+            <div class="hv-card">
+                <div class="hv-totals-head">
+                    <select id="hv-year"></select>
+                    <button id="hv-csv" class="hv-secondary">⬇ CSV</button>
+                </div>
+                <div id="hv-totals"></div>
+            </div>
+        </section>
+    </main>
+
+    <div id="hv-toast" class="hv-toast hidden" role="status"></div>
+
+    <script src="/js/garden-logic.js"></script>
+    <script src="/js/harvest.js"></script>
+</body>
+
+</html>

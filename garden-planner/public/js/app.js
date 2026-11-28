@@ -1252,6 +1252,19 @@ const App = (() => {
             toggleBtn.textContent = '🔄 Add Succession Planting';
         }
 
+        // "Log harvest" opens the harvest page for this cell's current planting
+        const harvestLink = document.getElementById('btn-log-harvest');
+        const planting = State.getActivePlanting(bedId, cellIndex, State.getProperty('viewMonth')) ||
+            State.getAllPlantings(bedId, cellIndex)[0];
+        if (harvestLink) {
+            harvestLink.classList.toggle('hidden', !planting);
+            if (planting) {
+                const params = new URLSearchParams({ plant: planting.plantId });
+                if (planting.variety) params.set('variety', planting.variety);
+                harvestLink.href = `/harvest?${params}`;
+            }
+        }
+
         // Open modal
         openModal('modal-cell-edit');
     }
@@ -2041,11 +2054,13 @@ const App = (() => {
         container.innerHTML = entries.map(entry => {
             const icon = CATEGORY_ICONS[entry.category] || '📝';
             const categoryLabel = entry.category ? entry.category.charAt(0).toUpperCase() + entry.category.slice(1) : 'General';
-            const valueBadge = entry.value != null
-                ? `<span class="journal-value-badge">${entry.value} ${entry.valueUnit || ''}</span>`
-                : '';
+            const grams = entry.category === 'harvest' ? GardenLogic.harvestGrams(entry) : null;
+            const valueBadge = grams !== null
+                ? `<span class="journal-value-badge">${GardenLogic.formatWeight(grams)}${entry.count ? ` · ${entry.count}` : ''}</span>`
+                : entry.count ? `<span class="journal-value-badge">×${entry.count}</span>`
+                : entry.value != null ? `<span class="journal-value-badge">${entry.value} ${escapeHtml(entry.valueUnit || '')}</span>` : '';
             const photoHtml = entry.photo
-                ? `<a href="${entry.photo}" target="_blank"><img src="${entry.photo}" class="journal-photo-thumb" alt="Photo"></a>`
+                ? `<a href="${escapeHtml(entry.photo)}" target="_blank"><img src="${escapeHtml(entry.photo)}" class="journal-photo-thumb" alt="Photo"></a>`
                 : '';
 
             return `
@@ -2056,14 +2071,24 @@ const App = (() => {
                             ${valueBadge}
                             <span class="journal-date">${journalDateStr(entry.date)}</span>
                         </div>
-                        <button class="btn btn-danger btn-sm btn-delete-entry" data-id="${entry.id}" title="Delete entry">×</button>
+                        <div>
+                            <button class="btn btn-secondary btn-sm btn-edit-entry" data-id="${escapeHtml(entry.id)}" title="Edit entry">✏️</button>
+                            <button class="btn btn-danger btn-sm btn-delete-entry" data-id="${escapeHtml(entry.id)}" title="Delete entry">×</button>
+                        </div>
                     </div>
                     ${entry.title ? `<div class="journal-entry-title">${escapeHtml(entry.title)}</div>` : ''}
-                    <div class="journal-entry-content">${escapeHtml(entry.content).replace(/\n/g, '<br>')}</div>
+                    ${entry.content ? `<div class="journal-entry-content">${escapeHtml(entry.content).replace(/\n/g, '<br>')}</div>` : ''}
                     ${photoHtml}
                 </div>
             `;
         }).join('');
+
+        container.querySelectorAll('.btn-edit-entry').forEach(btn => {
+            btn.addEventListener('click', () => {
+                const entry = cachedJournalEntries.find(e => e.id === btn.dataset.id);
+                if (entry) startJournalEdit(entry);
+            });
+        });
 
         container.querySelectorAll('.btn-delete-entry').forEach(btn => {
             btn.addEventListener('click', async () => {
@@ -2099,60 +2124,102 @@ const App = (() => {
         const el = document.getElementById('totals-content');
         if (!el) return;
 
-        const filtered = entries.filter(e =>
-            e.value != null &&
-            ['harvest', 'planting'].includes(e.category) &&
-            (!year || (e.date && e.date.startsWith(year)))
-        );
-
-        if (filtered.length === 0) {
-            el.innerHTML = '<p style="color:#999;">No harvest or planting records' + (year ? ` for ${year}` : '') + '.</p>';
-            return;
-        }
-
-        // Group by category + title + unit
-        const groups = {};
-        filtered.forEach(e => {
-            const key = `${e.category}|${e.title || '(untitled)'}|${e.valueUnit || ''}`;
-            if (!groups[key]) groups[key] = { category: e.category, title: e.title || '(untitled)', unit: e.valueUnit || '', total: 0, entries: 0 };
-            groups[key].total += e.value;
-            groups[key].entries++;
-        });
-
-        const tableRows = (rows) => rows.map(g => `
-            <tr style="border-bottom:1px solid #eee;">
-                <td style="padding:6px 8px;">${escapeHtml(g.title)}</td>
-                <td style="padding:6px 8px;font-weight:600;">${+g.total.toFixed(3)} ${escapeHtml(g.unit)}</td>
-                <td style="padding:6px 8px;color:#999;font-size:12px;">${g.entries} ${g.entries === 1 ? 'entry' : 'entries'}</td>
-            </tr>`).join('');
-
-        const tableHead = `<tr style="background:#f5f5f5;font-size:12px;">
-            <th style="text-align:left;padding:6px 8px;">Plant</th>
-            <th style="text-align:left;padding:6px 8px;">Total</th>
-            <th style="text-align:left;padding:6px 8px;">Records</th>
-        </tr>`;
-
-        const harvests = Object.values(groups).filter(g => g.category === 'harvest');
-        const plantings = Object.values(groups).filter(g => g.category === 'planting');
+        const plants = State.getProperty('plants') || [];
+        const fmt = GardenLogic.formatWeight;
+        const summary = GardenLogic.summarizeHarvests(entries, plants, year);
+        const previous = year ? GardenLogic.summarizeHarvests(entries, plants, String(Number(year) - 1)) : null;
+        const prevBy = new Map((previous ? previous.plants : []).map(p => [p.plantId || p.label, p]));
+        const shortDate = (d) => d ? new Date(d + 'T00:00').toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : '';
 
         let html = '';
-        if (harvests.length) {
-            html += `<h4 style="margin:0 0 8px;">🥕 Harvest Totals</h4>
-                <table style="width:100%;border-collapse:collapse;font-size:13px;margin-bottom:20px;">
-                ${tableHead}${tableRows(harvests)}</table>`;
+        if (summary.plants.length) {
+            html += `<h4 style="margin:0 0 8px;">🥕 Harvest: ${fmt(summary.totalG)}${previous && previous.totalG ? ` <small style="font-weight:400;color:#888;">(${Number(year) - 1}: ${fmt(previous.totalG)})</small>` : ''}</h4>
+                <table class="harvest-table">
+                <tr><th>Vegetable / variety</th><th>Total</th><th>Pickings</th><th>Season</th>
+                    ${GardenLogic.MONTH_NAMES.map(m => `<th class="m">${m[0]}</th>`).join('')}</tr>
+                ${summary.plants.map(p => {
+                    const prev = prevBy.get(p.plantId || p.label);
+                    const max = Math.max(...p.byMonth, 1);
+                    return `<tr class="harvest-plant">
+                        <td>${p.icon ? `<img src="icons/${escapeHtml(p.icon)}" alt="">` : ''}<strong>${escapeHtml(p.label)}</strong></td>
+                        <td><strong>${fmt(p.totalG)}</strong>${p.count ? ` · ${p.count} pcs` : ''}${prev && prev.totalG ? `<br><small>${Number(year) - 1}: ${fmt(prev.totalG)}</small>` : ''}</td>
+                        <td>${p.pickings}</td>
+                        <td>${shortDate(p.first)}${p.last && p.last !== p.first ? ` – ${shortDate(p.last)}` : ''}</td>
+                        ${p.byMonth.map((g, m) => `<td class="m" title="${GardenLogic.MONTH_NAMES[m]}: ${fmt(g)}"><span style="opacity:${g ? 0.25 + 0.75 * g / max : 0}"></span></td>`).join('')}
+                    </tr>` + (p.varieties.length > 1 || p.varieties[0].variety ? p.varieties.map(v => `<tr class="harvest-variety">
+                        <td>${escapeHtml(v.variety || 'No variety')}</td>
+                        <td>${fmt(v.totalG)}${v.count ? ` · ${v.count} pcs` : ''}</td>
+                        <td>${v.pickings}</td>
+                        <td>${shortDate(v.first)}${v.last && v.last !== v.first ? ` – ${shortDate(v.last)}` : ''}</td>
+                        <td colspan="12"></td>
+                    </tr>`).join('') : '');
+                }).join('')}
+                </table>`;
         }
-        if (plantings.length) {
-            html += `<h4 style="margin:0 0 8px;">🌱 Planting Totals</h4>
-                <table style="width:100%;border-collapse:collapse;font-size:13px;">
-                ${tableHead}${tableRows(plantings)}</table>`;
+
+        // Planting counts (seeds / plants) from the journal form
+        const plantings = {};
+        entries.filter(e => e.category === 'planting' && e.value != null && (!year || (e.date || '').startsWith(year))).forEach(e => {
+            const key = `${e.title || '(untitled)'}|${e.valueUnit || ''}`;
+            if (!plantings[key]) plantings[key] = { title: e.title || '(untitled)', unit: e.valueUnit || '', total: 0, entries: 0 };
+            plantings[key].total += e.value;
+            plantings[key].entries++;
+        });
+        const plantingRows = Object.values(plantings);
+        if (plantingRows.length) {
+            html += `<h4 style="margin:20px 0 8px;">🌱 Planting Totals</h4>
+                <table class="harvest-table">
+                <tr><th>Plant</th><th>Total</th><th>Records</th></tr>
+                ${plantingRows.map(g => `<tr><td>${escapeHtml(g.title)}</td><td><strong>${+g.total.toFixed(3)} ${escapeHtml(g.unit)}</strong></td><td>${g.entries}</td></tr>`).join('')}
+                </table>`;
         }
-        el.innerHTML = html;
+
+        el.innerHTML = html || `<p style="color:#999;">No harvest or planting records${year ? ` for ${year}` : ''}. Log harvests with <a href="/harvest" target="_blank" rel="noopener">🧺 Harvest</a>.</p>`;
     }
 
     function escapeHtml(str) {
         const div = document.createElement('div');
         div.textContent = str;
         return div.innerHTML.replace(/"/g, '&quot;');
+    }
+
+    let editingJournalId = null;
+
+    /**
+     * Load an entry into the journal form for editing. Harvest weights are
+     * edited in the harvest log; here you can change date, title, notes, photo.
+     */
+    function startJournalEdit(entry) {
+        editingJournalId = entry.id;
+        document.getElementById('journal-date').value = entry.date || '';
+        document.getElementById('journal-category').value = entry.category || 'general';
+        document.getElementById('journal-title').value = entry.title || '';
+        document.getElementById('journal-content').value = entry.content || '';
+        document.getElementById('journal-value').value = entry.value ?? '';
+        if (entry.valueUnit) document.getElementById('journal-value-unit').value = entry.valueUnit;
+        document.getElementById('journal-category').dispatchEvent(new Event('change'));
+        clearPhotoState();
+        if (entry.photo) {
+            pendingPhotoPath = entry.photo;
+            document.getElementById('journal-photo-img').src = entry.photo;
+            document.getElementById('journal-photo-preview').style.display = 'block';
+        }
+        document.getElementById('btn-add-journal').textContent = 'Update Entry';
+        document.getElementById('btn-cancel-journal-edit').style.display = '';
+        document.getElementById('journal-title').scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+
+    function resetJournalForm() {
+        editingJournalId = null;
+        document.getElementById('journal-title').value = '';
+        document.getElementById('journal-content').value = '';
+        document.getElementById('journal-category').value = 'general';
+        document.getElementById('journal-value').value = '';
+        document.getElementById('journal-value-row').style.display = 'none';
+        document.getElementById('journal-harvest-hint').style.display = 'none';
+        document.getElementById('btn-add-journal').textContent = 'Add Entry';
+        document.getElementById('btn-cancel-journal-edit').style.display = 'none';
+        clearPhotoState();
     }
 
     function clearPhotoState() {
@@ -2164,7 +2231,7 @@ const App = (() => {
     }
 
     function setupJournalHandlers() {
-        const VALUE_CATEGORIES = new Set(['harvest', 'planting']);
+        const VALUE_CATEGORIES = new Set(['planting']);
 
         document.getElementById('btn-journal')?.addEventListener('click', () => {
             const dateEl = document.getElementById('journal-date');
@@ -2184,6 +2251,18 @@ const App = (() => {
             });
         });
 
+        document.getElementById('btn-cancel-journal-edit')?.addEventListener('click', resetJournalForm);
+
+        document.getElementById('btn-totals-csv')?.addEventListener('click', () => {
+            const year = document.getElementById('totals-year')?.value || '';
+            const csv = GardenLogic.harvestsToCsv(cachedJournalEntries, State.getProperty('plants') || [], year);
+            const a = document.createElement('a');
+            a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+            a.download = `harvests-${year || 'all'}.csv`;
+            a.click();
+            setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+        });
+
         // Totals year filter
         document.getElementById('totals-year')?.addEventListener('change', (e) => {
             renderTotals(cachedJournalEntries, e.target.value);
@@ -2193,6 +2272,8 @@ const App = (() => {
         document.getElementById('journal-category')?.addEventListener('change', (e) => {
             const row = document.getElementById('journal-value-row');
             if (row) row.style.display = VALUE_CATEGORIES.has(e.target.value) ? 'flex' : 'none';
+            const hint = document.getElementById('journal-harvest-hint');
+            if (hint) hint.style.display = e.target.value === 'harvest' && !editingJournalId ? 'block' : 'none';
         });
 
         // Photo upload
@@ -2240,20 +2321,23 @@ const App = (() => {
             const value = document.getElementById('journal-value').value;
             const valueUnit = document.getElementById('journal-value-unit').value;
 
-            if (!content) {
+            const editingEntry = editingJournalId && cachedJournalEntries.find(e => e.id === editingJournalId);
+            const structuredHarvest = editingEntry && editingEntry.category === 'harvest' && editingEntry.plantId;
+            if (!content && !structuredHarvest) {
                 showToast('Please write something in your journal entry', 'error');
                 return;
             }
 
             try {
-                await API.addJournalEntry(title, content, category, date, value || null, value ? valueUnit : '', pendingPhotoPath);
-                document.getElementById('journal-title').value = '';
-                document.getElementById('journal-content').value = '';
-                document.getElementById('journal-category').value = 'general';
-                document.getElementById('journal-value').value = '';
-                document.getElementById('journal-value-row').style.display = 'none';
-                clearPhotoState();
-                showToast('Journal entry added!', 'success');
+                if (editingEntry) {
+                    const update = { title, content, category, date, photo: pendingPhotoPath };
+                    if (VALUE_CATEGORIES.has(category)) Object.assign(update, { value: value || null, valueUnit: value ? valueUnit : '' });
+                    await API.updateJournalEntry(editingEntry.id, update);
+                } else {
+                    await API.addJournalEntry(title, content, category, date, value || null, value ? valueUnit : '', pendingPhotoPath);
+                }
+                resetJournalForm();
+                showToast(editingEntry ? 'Journal entry updated' : 'Journal entry added!', 'success');
                 const data = await API.getJournal();
                 cachedJournalEntries = data.entries || [];
                 renderJournalEntries(cachedJournalEntries);
